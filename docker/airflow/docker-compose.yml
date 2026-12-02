@@ -10,6 +10,7 @@
 #
 # Credentials (MLFLOW_TRACKING_*) are read from the repository's git-ignored .env.
 # DVC credentials come from .dvc/config.local in the mounted repository.
+# KFP_HOST: where the DAG finds Kubeflow Pipelines (kubectl port-forward on the host).
 name: telco-airflow
 
 x-airflow-common: &airflow-common
@@ -31,6 +32,7 @@ x-airflow-common: &airflow-common
     AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
     PROJECT_DIR: /opt/airflow/project
+    KFP_HOST: ${KFP_HOST:-http://host.docker.internal:8888}
   volumes:
     - ../..:/opt/airflow/project
     - ../../pipelines/airflow/dags:/opt/airflow/dags
