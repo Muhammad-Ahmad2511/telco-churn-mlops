@@ -33,4 +33,4 @@ COPY requirements-feast.txt ./
 
 # DVC without Git; the raw data is pulled at run time with credentials from the Secret.
 RUN mkdir -p data/processed reports \
-    && dvc config --local core.no_scm true
+    && dvc config --project core.no_scm true
