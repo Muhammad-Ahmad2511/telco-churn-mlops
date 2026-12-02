@@ -21,6 +21,7 @@ WORKDIR /app
 
 COPY requirements-ml.txt ./
 RUN pip install --no-cache-dir -r requirements-ml.txt
+RUN python -c "import importlib.util; from pathlib import Path; spec = importlib.util.find_spec('tornado'); assert spec is not None and spec.origin is not None, 'Tornado dependency missing'; fixture = Path(spec.origin).parent / 'test' / 'test.key'; fixture.unlink(missing_ok=True)"
 
 # Only what the components run (see docker/Dockerfile.ml.dockerignore).
 COPY .dvc/config .dvc/config
