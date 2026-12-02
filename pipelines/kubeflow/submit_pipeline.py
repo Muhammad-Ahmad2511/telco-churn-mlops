@@ -90,7 +90,7 @@ def _valid_host(host: str | None) -> bool:
             ipaddress.ip_address(hostname)
         else:
             ascii_hostname = hostname.encode("idna").decode("ascii")
-            domain = ascii_hostname[:-1] if ascii_hostname.endswith(".") else ascii_hostname
+            domain = ascii_hostname.removesuffix(".")
             labels = domain.split(".")
             if len(domain) > 253 or not all(
                 0 < len(label) <= 63
