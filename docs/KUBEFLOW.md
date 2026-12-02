@@ -28,6 +28,10 @@ it. Step A pulls the DVC-versioned data and fails unless its MD5 matches, so KFP
 different bytes from those Airflow validated. Manual submission without the option retains the
 local `--data-file` MD5 fallback.
 
+**Submission result.** In normal wait mode, exit 0 means `SUCCEEDED` only; any other terminal
+state (including `SKIPPED`) or a timeout exits 1. API/input errors and invalid CLI arguments exit
+2. With `--no-wait`, exit 0 confirms successful submission only, not successful execution.
+
 ## Prerequisites before a pipeline run
 
 - The `kubeflow` namespace must contain the Kubernetes Secret `dagshub-credentials` with keys
@@ -41,7 +45,8 @@ local `--data-file` MD5 fallback.
   network setup, set that Variable to `http://telco-control-plane:8888`. Setting `KFP_HOST` in
   Docker Compose only creates a container environment variable; it does not create the Airflow
   Variable. In particular, the Compose default `http://host.docker.internal:8888` is not a
-  substitute for the required Variable in this setup.
+  substitute for the required Variable in this setup. The standalone submitter requires a valid
+  `--host` or `KFP_HOST` and rejects missing or malformed values instead of defaulting to localhost.
 
 ## The pipeline
 
@@ -109,7 +114,9 @@ build-ready context and a verified Bento, but the container image is not built i
 
 - The actual Airflow-triggered KFP pipeline submission and execution have not yet been verified.
   API-server health and scheduler connectivity do not establish that a pipeline run succeeds.
-- The component image has never been built. It runs as root.
+- The component image `telco-ml:kfp-local` has been built successfully but has not been loaded
+  into the existing `telco` Kind cluster. The pipeline has not yet been run. The image runs as
+  root.
 - `promote compare` emits `Decision: PROMOTE` or `Decision: REJECT`. Only `REJECT` blocks packaging
   by default; if no decision is parsed, packaging is skipped unless `package_rejected` is true.
 - Pods need outbound access to DagsHub and PyPI (during `bentoml build` and the optional image

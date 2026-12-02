@@ -12,8 +12,9 @@ When run manually without that argument, this script computes the MD5 from --dat
     python -m pipelines.kubeflow.submit_pipeline --host http://localhost:8888
     python -m pipelines.kubeflow.submit_pipeline --no-wait --build-image true
 
-Exit codes: 0 run succeeded, 1 run failed/cancelled/timed out, 2 could not reach or use
-the API, or the data file is missing.
+Exit codes in normal waiting mode: 0 only for SUCCEEDED; 1 for any other terminal state
+(including SKIPPED) or a timeout; 2 for API/input errors. Invalid CLI arguments also exit 2.
+With --no-wait, 0 means submission succeeded only; it does not report the run result.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.client
+import ipaddress
 import json
 import math
 import os
@@ -67,9 +69,52 @@ def _positive_finite_seconds(value: str) -> float:
     return seconds
 
 
+def _valid_host(host: str | None) -> bool:
+    if not host or host != host.strip() or any(char.isspace() for char in host):
+        return False
+    if "?" in host or "#" in host:
+        return False
+
+    candidate = host if "://" in host else f"http://{host}"
+    try:
+        parts = urllib.parse.urlsplit(candidate)
+        port = parts.port
+    except ValueError:
+        return False
+
+    hostname = parts.hostname
+    if not hostname:
+        return False
+    try:
+        if ":" in hostname:
+            ipaddress.ip_address(hostname)
+        else:
+            ascii_hostname = hostname.encode("idna").decode("ascii")
+            domain = ascii_hostname[:-1] if ascii_hostname.endswith(".") else ascii_hostname
+            labels = domain.split(".")
+            if len(domain) > 253 or not all(
+                0 < len(label) <= 63
+                and label[0].isalnum()
+                and label[-1].isalnum()
+                and all(char.isalnum() or char == "-" for char in label)
+                for label in labels
+            ):
+                return False
+    except (UnicodeError, ValueError):
+        return False
+
+    return (
+        parts.scheme in {"http", "https"}
+        and parts.username is None
+        and parts.password is None
+        and not parts.netloc.endswith(":")
+        and (port is None or port > 0)
+    )
+
+
 class KfpClient:
     def __init__(self, host: str, timeout: float = 30.0) -> None:
-        parts = urllib.parse.urlsplit(host if "//" in host else f"http://{host}")
+        parts = urllib.parse.urlsplit(host if "://" in host else f"http://{host}")
         self.scheme = parts.scheme
         self.netloc = parts.netloc
         self.prefix = parts.path.rstrip("/")
@@ -94,8 +139,8 @@ class KfpClient:
                 status = response.status
             finally:
                 connection.close()
-        except (OSError, http.client.HTTPException) as error:
-            raise KfpApiError(f"cannot reach KFP at {self.netloc}: {error}") from error
+        except (OSError, http.client.HTTPException):
+            raise KfpApiError("cannot reach KFP API") from None
         if status >= 400:
             raise KfpApiError(f"{method} {path} returned HTTP {status}: {raw[:300]}")
         if not raw.strip():
@@ -191,7 +236,7 @@ def wait_for_run(client: KfpClient, run_id: str, timeout_s: float, poll_s: float
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Submit the compiled KFP pipeline.")
-    parser.add_argument("--host", default=os.environ.get("KFP_HOST", "http://localhost:8888"))
+    parser.add_argument("--host", default=os.environ.get("KFP_HOST"))
     parser.add_argument("--package", type=Path, default=DEFAULT_PACKAGE)
     parser.add_argument("--data-file", type=Path, default=DEFAULT_DATA_FILE)
     parser.add_argument(
@@ -215,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-wait", action="store_true", help="print the run id and exit")
     args = parser.parse_args(argv)
+    if not _valid_host(args.host):
+        parser.error("--host or KFP_HOST must be a valid HTTP(S) host")
 
     try:
         spec = load_pipeline_spec(args.package)

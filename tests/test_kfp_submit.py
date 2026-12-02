@@ -124,6 +124,109 @@ def run_main(kfp, *extra):
                     "--data-file", str(kfp.data), "--poll", "0.01", *extra])
 
 
+def test_valid_kfp_host_environment_is_used(kfp, monkeypatch):
+    monkeypatch.setenv("KFP_HOST", kfp.host)
+
+    assert sp.main([
+        "--package", str(kfp.package), "--data-file", str(kfp.data), "--no-wait",
+    ]) == sp.EXIT_OK
+    assert any(request[:2] == ("GET", "/apis/v2beta1/experiments") for request in kfp.requests)
+
+
+def test_host_path_prefix_is_included_in_request_path(monkeypatch):
+    request_paths = []
+
+    class Response:
+        status = 200
+
+        def read(self):
+            return b"{}"
+
+    class Connection:
+        def __init__(self, netloc, timeout):
+            pass
+
+        def request(self, method, path, body=None, headers=None):
+            request_paths.append(path)
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sp.http.client, "HTTPConnection", Connection)
+    client = sp.KfpClient("example.invalid/some-path")
+    client.request("GET", "/apis/v2beta1/healthz")
+
+    assert request_paths == ["/some-path/apis/v2beta1/healthz"]
+
+
+def test_missing_host_fails_before_api_requests(kfp, monkeypatch, capsys):
+    monkeypatch.delenv("KFP_HOST", raising=False)
+
+    with pytest.raises(SystemExit) as error:
+        sp.main(["--package", str(kfp.package), "--data-file", str(kfp.data)])
+
+    assert error.value.code == 2
+    assert "must be a valid HTTP(S) host" in capsys.readouterr().err
+    assert kfp.requests == []
+
+
+@pytest.mark.parametrize(
+    ("source", "host"),
+    [
+        ("argument", ""),
+        ("argument", "bad host"),
+        ("argument", "bad^host"),
+        ("argument", "ftp://invalid"),
+        ("argument", "bad:port"),
+        ("argument", "example.invalid?tenant=value"),
+        ("argument", "example.invalid#section"),
+        ("environment", ""),
+        ("environment", "bad host"),
+        ("environment", "bad^host"),
+        ("environment", "ftp://invalid"),
+        ("environment", "bad:port"),
+        ("environment", "example.invalid?tenant=value"),
+        ("environment", "example.invalid#section"),
+    ],
+    ids=[
+        "empty-argument",
+        "malformed-argument",
+        "invalid-hostname-character-argument",
+        "unsupported-scheme-argument",
+        "invalid-port-argument",
+        "query-argument",
+        "fragment-argument",
+        "empty-environment",
+        "malformed-environment",
+        "invalid-hostname-character-environment",
+        "unsupported-scheme-environment",
+        "invalid-port-environment",
+        "query-environment",
+        "fragment-environment",
+    ],
+)
+def test_invalid_host_fails_before_api_requests(kfp, monkeypatch, capsys, source, host):
+    monkeypatch.delenv("KFP_HOST", raising=False)
+    args = ["--package", str(kfp.package), "--data-file", str(kfp.data)]
+    if source == "argument":
+        args.extend(["--host", host])
+    else:
+        monkeypatch.setenv("KFP_HOST", host)
+
+    with pytest.raises(SystemExit) as error:
+        sp.main(args)
+
+    error_output = capsys.readouterr().err
+    assert error.value.code == 2
+    assert "must be a valid HTTP(S) host" in error_output
+    if host and host in error_output:
+        pytest.fail("host value was included in validation output")
+    assert kfp.requests == []
+
+
 def run_posts(kfp):
     return [r for r in kfp.requests if r[:2] == ("POST", "/apis/v2beta1/runs")]
 

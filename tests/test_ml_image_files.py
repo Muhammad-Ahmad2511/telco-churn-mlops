@@ -69,7 +69,7 @@ def test_the_image_carries_what_the_lineage_tags_need():
 def test_every_copied_path_is_allowed_by_the_allow_list_ignore_file():
     ignore = [line.strip() for line in _read("docker/Dockerfile.ml.dockerignore").splitlines()
               if line.strip() and not line.startswith("#")]
-    assert ignore[0] == "*", "the ignore file must start by excluding everything"
+    assert ignore[0] in {"*", "**"}, "the ignore file must start with a catch-all exclusion"
     allowed = {line[1:].rstrip("/") for line in ignore if line.startswith("!")}
     for line in re.findall(r"^COPY (.+)$", _read("docker/Dockerfile.ml"), re.MULTILINE):
         source = line.split()[0]
