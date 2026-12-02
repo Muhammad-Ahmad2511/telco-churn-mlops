@@ -9,6 +9,12 @@ Flow:
                                                                     finish
 Promotion to @production is NOT in this DAG: it stays a manual approval step
 (`python -m src.models.promote promote`).
+
+With the DAG parameter orchestrator=kubeflow, drift runs the same stages as a Kubeflow
+pipeline on Kubernetes (trigger_kubeflow) instead of retrain -> register -> compare. The
+validator hashes the exact CSV bytes it parsed; Airflow passes that digest to the pipeline,
+which refuses to train on different data. package_rejected and build_image choose how far
+Step D goes.
 """
 
 from __future__ import annotations
@@ -55,6 +61,8 @@ def _drift_branch(params: dict) -> str:
     if result.returncode == 0:
         return "skip_retrain"
     if result.returncode == DRIFT_EXIT_CODE:
+        if params.get("orchestrator") == "kubeflow":
+            return "trigger_kubeflow"
         return "retrain"
     raise RuntimeError(f"drift check failed with exit code {result.returncode}")
 
@@ -72,7 +80,12 @@ with DAG(
     schedule="0 2 * * *",  # daily at 02:00; can also be triggered manually
     start_date=datetime(2026, 11, 1, tzinfo=UTC),
     catchup=False,
-    params={"simulate": Param("none", type="string", enum=["none", "drift"])},
+    params={
+        "simulate": Param("none", type="string", enum=["none", "drift"]),
+        "orchestrator": Param("dvc", type="string", enum=["dvc", "kubeflow"]),
+        "package_rejected": Param(False, type="boolean"),
+        "build_image": Param(False, type="boolean"),
+    },
     tags=["mlops", "telco-churn"],
 ) as dag:
     ingest = BashOperator(
@@ -86,6 +99,7 @@ with DAG(
             f"cd {PROJECT_DIR} && python -m src.data.validation "
             "data/raw/telco_churn.csv --report reports/validation.json"
         ),
+        do_xcom_push=True,
     )
 
     drift_check = BranchPythonOperator(
@@ -116,6 +130,24 @@ with DAG(
         retries=0,
     )
 
+    # Alternative to retrain -> register_candidate -> compare_candidate: submit the compiled
+    # Kubeflow pipeline and wait for the run (exit 1 = run failed). No retries: a retry would
+    # start a second run.
+    trigger_kubeflow = BashOperator(
+        task_id="trigger_kubeflow",
+        bash_command=(
+            f"cd {PROJECT_DIR} && python -m pipelines.kubeflow.submit_pipeline "
+            '--host "$KFP_HOST" '
+            "--expected-data-md5 '{{ ti.xcom_pull(task_ids=\"validate\") }}' "
+            "--package-rejected {{ 'true' if params.package_rejected else 'false' }} "
+            "--build-image {{ 'true' if params.build_image else 'false' }}"
+        ),
+        env={"KFP_HOST": "{{ var.value.KFP_HOST }}"},
+        append_env=True,
+        retries=0,
+        execution_timeout=timedelta(hours=2),
+    )
+
     finish = EmptyOperator(
         task_id="finish",
         trigger_rule="none_failed_min_one_success",
@@ -124,3 +156,4 @@ with DAG(
     ingest >> validate >> drift_check
     drift_check >> skip_retrain >> finish
     drift_check >> retrain >> register_candidate >> compare_candidate >> finish
+    drift_check >> trigger_kubeflow >> finish

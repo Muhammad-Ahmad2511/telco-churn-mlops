@@ -1,11 +1,13 @@
 # tests/test_data.py
 """Data tests for raw Telco churn validation (Person A)."""
+import hashlib
 from pathlib import Path
 
 import pandas as pd
 import pandera.pandas as pa
 import pytest
 
+from src.data.validation import main as validation_main
 from src.data.validation import validate_raw
 
 RAW_CSV = Path("data/raw/telco_churn.csv")
@@ -108,3 +110,15 @@ def test_validation_report_written(tmp_path):
     assert data["passed"] is True
     assert (data["rows"], data["columns"]) == (2, 21)
     assert data["churn_rate"] == 0.0
+
+
+def test_validation_cli_prints_the_md5_of_the_validated_bytes(tmp_path, capsys):
+    path = tmp_path / "telco.csv"
+    content = make_valid_df().to_csv(index=False).encode("utf-8")
+    path.write_bytes(content)
+
+    assert validation_main([str(path)]) == 0
+
+    assert capsys.readouterr().out.splitlines()[-1] == hashlib.md5(
+        content, usedforsecurity=False
+    ).hexdigest()

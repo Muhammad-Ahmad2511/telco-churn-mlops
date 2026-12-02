@@ -1,0 +1,658 @@
+# PIPELINE DEFINITION
+# Name: telco-churn-training
+# Description: Prepare and split data, tune, gate, register, package and optionally build
+# Inputs:
+#    build_image: bool [Default: False]
+#    expected_data_md5: str
+#    package_rejected: bool [Default: False]
+components:
+  comp-bento-build-context:
+    executorLabel: exec-bento-build-context
+    inputDefinitions:
+      artifacts:
+        bento:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        context:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+  comp-build-image-with-kaniko:
+    executorLabel: exec-build-image-with-kaniko
+    inputDefinitions:
+      artifacts:
+        context:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        image_name:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        image_tar:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+  comp-condition-1:
+    dag:
+      tasks:
+        condition-2:
+          componentRef:
+            name: comp-condition-2
+          dependentTasks:
+          - register-candidate
+          inputs:
+            parameters:
+              pipelinechannel--build_image:
+                componentInputParameter: pipelinechannel--build_image
+              pipelinechannel--evaluate-gate-gate_passed:
+                componentInputParameter: pipelinechannel--evaluate-gate-gate_passed
+              pipelinechannel--register-candidate-candidate_version:
+                taskOutputParameter:
+                  outputParameterKey: candidate_version
+                  producerTask: register-candidate
+              pipelinechannel--register-candidate-package_flag:
+                taskOutputParameter:
+                  outputParameterKey: package_flag
+                  producerTask: register-candidate
+          taskInfo:
+            name: candidate-to-package
+          triggerPolicy:
+            condition: inputs.parameter_values['pipelinechannel--register-candidate-package_flag']
+              == 'true'
+        register-candidate:
+          cachingOptions: {}
+          componentRef:
+            name: comp-register-candidate
+          inputs:
+            artifacts:
+              processed_data:
+                componentInputArtifact: pipelinechannel--prepare-data-processed_data
+            parameters:
+              mlflow_run_id:
+                componentInputParameter: pipelinechannel--tune-model-mlflow_run_id
+              package_rejected:
+                componentInputParameter: pipelinechannel--package_rejected
+          taskInfo:
+            name: register-candidate
+    inputDefinitions:
+      artifacts:
+        pipelinechannel--prepare-data-processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        pipelinechannel--build_image:
+          parameterType: BOOLEAN
+        pipelinechannel--evaluate-gate-gate_passed:
+          parameterType: STRING
+        pipelinechannel--package_rejected:
+          parameterType: BOOLEAN
+        pipelinechannel--tune-model-mlflow_run_id:
+          parameterType: STRING
+  comp-condition-2:
+    dag:
+      tasks:
+        condition-3:
+          componentRef:
+            name: comp-condition-3
+          dependentTasks:
+          - package-candidate
+          inputs:
+            artifacts:
+              pipelinechannel--package-candidate-bento:
+                taskOutputArtifact:
+                  outputArtifactKey: bento
+                  producerTask: package-candidate
+            parameters:
+              pipelinechannel--build_image:
+                componentInputParameter: pipelinechannel--build_image
+              pipelinechannel--evaluate-gate-gate_passed:
+                componentInputParameter: pipelinechannel--evaluate-gate-gate_passed
+              pipelinechannel--package-candidate-bento_tag:
+                taskOutputParameter:
+                  outputParameterKey: bento_tag
+                  producerTask: package-candidate
+              pipelinechannel--register-candidate-package_flag:
+                componentInputParameter: pipelinechannel--register-candidate-package_flag
+          taskInfo:
+            name: image-build-requested
+          triggerPolicy:
+            condition: inputs.parameter_values['pipelinechannel--build_image'] ==
+              true
+        package-candidate:
+          cachingOptions: {}
+          componentRef:
+            name: comp-package-candidate
+          inputs:
+            parameters:
+              registered:
+                componentInputParameter: pipelinechannel--register-candidate-candidate_version
+          taskInfo:
+            name: package-candidate
+    inputDefinitions:
+      parameters:
+        pipelinechannel--build_image:
+          parameterType: BOOLEAN
+        pipelinechannel--evaluate-gate-gate_passed:
+          parameterType: STRING
+        pipelinechannel--register-candidate-candidate_version:
+          parameterType: STRING
+        pipelinechannel--register-candidate-package_flag:
+          parameterType: STRING
+  comp-condition-3:
+    dag:
+      tasks:
+        bento-build-context:
+          cachingOptions: {}
+          componentRef:
+            name: comp-bento-build-context
+          inputs:
+            artifacts:
+              bento:
+                componentInputArtifact: pipelinechannel--package-candidate-bento
+          taskInfo:
+            name: bento-build-context
+        build-image-with-kaniko:
+          cachingOptions: {}
+          componentRef:
+            name: comp-build-image-with-kaniko
+          dependentTasks:
+          - bento-build-context
+          inputs:
+            artifacts:
+              context:
+                taskOutputArtifact:
+                  outputArtifactKey: context
+                  producerTask: bento-build-context
+            parameters:
+              image_name:
+                componentInputParameter: pipelinechannel--package-candidate-bento_tag
+          taskInfo:
+            name: build-image-with-kaniko
+    inputDefinitions:
+      artifacts:
+        pipelinechannel--package-candidate-bento:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        pipelinechannel--build_image:
+          parameterType: BOOLEAN
+        pipelinechannel--evaluate-gate-gate_passed:
+          parameterType: STRING
+        pipelinechannel--package-candidate-bento_tag:
+          parameterType: STRING
+        pipelinechannel--register-candidate-package_flag:
+          parameterType: STRING
+  comp-evaluate-gate:
+    executorLabel: exec-evaluate-gate
+    inputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        mlflow_run_id:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        gate_passed:
+          parameterType: STRING
+  comp-package-candidate:
+    executorLabel: exec-package-candidate
+    inputDefinitions:
+      parameters:
+        registered:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        bento:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        bento_tag:
+          parameterType: STRING
+  comp-prepare-data:
+    executorLabel: exec-prepare-data
+    inputDefinitions:
+      parameters:
+        expected_data_md5:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        split_summary:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+        splits:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-register-candidate:
+    executorLabel: exec-register-candidate
+    inputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        mlflow_run_id:
+          parameterType: STRING
+        package_rejected:
+          parameterType: BOOLEAN
+    outputDefinitions:
+      artifacts:
+        comparison:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        candidate_version:
+          parameterType: STRING
+        compare_decision:
+          parameterType: STRING
+        package_flag:
+          parameterType: STRING
+  comp-tune-model:
+    executorLabel: exec-tune-model
+    inputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        split_summary:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        metrics:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        mlflow_run_id:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-bento-build-context:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          python -m src.orchestration.steps build-context --bento "$1" --out "$2"
+
+          '
+        - context
+        - '{{$.inputs.artifacts[''bento''].path}}'
+        - '{{$.outputs.artifacts[''context''].path}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 1.0
+          memoryLimit: 1.0
+          resourceCpuLimit: '1'
+          resourceMemoryLimit: 1G
+    exec-build-image-with-kaniko:
+      container:
+        args:
+        - --context
+        - '{"Concat": ["tar://", "{{$.inputs.artifacts[''context''].path}}"]}'
+        - --dockerfile
+        - env/docker/Dockerfile
+        - --no-push
+        - --tar-path
+        - '{{$.outputs.artifacts[''image_tar''].path}}'
+        - --destination
+        - '{{$.inputs.parameters[''image_name'']}}'
+        command:
+        - /kaniko/executor
+        image: ghcr.io/osscontainertools/kaniko:v1.29.1
+        resources:
+          cpuLimit: 2.0
+          memoryLimit: 3.0
+          resourceCpuLimit: '2'
+          resourceMemoryLimit: 3G
+    exec-evaluate-gate:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          python -m src.orchestration.steps evaluate --metrics "$1" --run-id "$2"
+          --out "$3"
+
+          '
+        - evaluate
+        - '{{$.inputs.artifacts[''metrics''].path}}'
+        - '{{$.inputs.parameters[''mlflow_run_id'']}}'
+        - '{{$.outputs.parameters[''gate_passed''].output_file}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 1.0
+          memoryLimit: 1.0
+          resourceCpuLimit: '1'
+          resourceMemoryLimit: 1G
+    exec-package-candidate:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          python -m src.orchestration.steps package --bento-out "$1" --tag-out "$2"
+
+          '
+        - package
+        - '{{$.outputs.artifacts[''bento''].path}}'
+        - '{{$.outputs.parameters[''bento_tag''].output_file}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 2.0
+          memoryLimit: 2.0
+          resourceCpuLimit: '2'
+          resourceMemoryLimit: 2G
+    exec-prepare-data:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          set +x
+
+          dvc remote modify origin --local auth basic
+
+          dvc remote modify origin --local user "$MLFLOW_TRACKING_USERNAME"
+
+          dvc remote modify origin --local password "$MLFLOW_TRACKING_PASSWORD"
+
+          dvc pull data/raw/telco_churn.csv.dvc
+
+          python -m src.orchestration.steps verify-data --file data/raw/telco_churn.csv
+          --expected-md5 "$1"
+
+          python -m src.data.validation data/raw/telco_churn.csv --report /tmp/validation.json
+
+          python -m src.features.preprocessing
+
+          mkdir -p "$(dirname "$2")"
+
+          cp data/processed/telco_clean.parquet "$2"
+
+          python -m src.orchestration.steps splits --out-data "$3" --out-summary "$4"
+
+          '
+        - prepare
+        - '{{$.inputs.parameters[''expected_data_md5'']}}'
+        - '{{$.outputs.artifacts[''processed_data''].path}}'
+        - '{{$.outputs.artifacts[''splits''].path}}'
+        - '{{$.outputs.artifacts[''split_summary''].path}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 1.0
+          memoryLimit: 1.0
+          resourceCpuLimit: '1'
+          resourceMemoryLimit: 1G
+    exec-register-candidate:
+      container:
+        args:
+        - "\nset -eu\nmkdir -p data/processed\ncp \"$6\" data/processed/telco_clean.parquet\n\
+          python -m src.orchestration.steps register --run-id \"$1\" --comparison-out\
+          \ \"$2\" \\\n    --version-out \"$3\" --decision-out \"$4\" --package-out\
+          \ \"$5\" --package-rejected \"$7\"\n"
+        - register
+        - '{{$.inputs.parameters[''mlflow_run_id'']}}'
+        - '{{$.outputs.artifacts[''comparison''].path}}'
+        - '{{$.outputs.parameters[''candidate_version''].output_file}}'
+        - '{{$.outputs.parameters[''compare_decision''].output_file}}'
+        - '{{$.outputs.parameters[''package_flag''].output_file}}'
+        - '{{$.inputs.artifacts[''processed_data''].path}}'
+        - '{{$.inputs.parameters[''package_rejected'']}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 1.0
+          memoryLimit: 1.0
+          resourceCpuLimit: '1'
+          resourceMemoryLimit: 1G
+    exec-tune-model:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          mkdir -p data/processed
+
+          cp "$1" data/processed/telco_clean.parquet
+
+          python -m src.orchestration.steps check-splits --summary "$2"
+
+          python -m src.orchestration.steps tune --metrics-out "$3" --run-id-out "$4"
+
+          '
+        - tune
+        - '{{$.inputs.artifacts[''processed_data''].path}}'
+        - '{{$.inputs.artifacts[''split_summary''].path}}'
+        - '{{$.outputs.artifacts[''metrics''].path}}'
+        - '{{$.outputs.parameters[''mlflow_run_id''].output_file}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 4.0
+          memoryLimit: 3.0
+          resourceCpuLimit: '4'
+          resourceMemoryLimit: 3G
+pipelineInfo:
+  description: Prepare and split data, tune, gate, register, package and optionally
+    build
+  name: telco-churn-training
+root:
+  dag:
+    tasks:
+      condition-1:
+        componentRef:
+          name: comp-condition-1
+        dependentTasks:
+        - evaluate-gate
+        - prepare-data
+        - tune-model
+        inputs:
+          artifacts:
+            pipelinechannel--prepare-data-processed_data:
+              taskOutputArtifact:
+                outputArtifactKey: processed_data
+                producerTask: prepare-data
+          parameters:
+            pipelinechannel--build_image:
+              componentInputParameter: build_image
+            pipelinechannel--evaluate-gate-gate_passed:
+              taskOutputParameter:
+                outputParameterKey: gate_passed
+                producerTask: evaluate-gate
+            pipelinechannel--package_rejected:
+              componentInputParameter: package_rejected
+            pipelinechannel--tune-model-mlflow_run_id:
+              taskOutputParameter:
+                outputParameterKey: mlflow_run_id
+                producerTask: tune-model
+        taskInfo:
+          name: quality-gate-passed
+        triggerPolicy:
+          condition: inputs.parameter_values['pipelinechannel--evaluate-gate-gate_passed']
+            == 'true'
+      evaluate-gate:
+        cachingOptions: {}
+        componentRef:
+          name: comp-evaluate-gate
+        dependentTasks:
+        - tune-model
+        inputs:
+          artifacts:
+            metrics:
+              taskOutputArtifact:
+                outputArtifactKey: metrics
+                producerTask: tune-model
+          parameters:
+            mlflow_run_id:
+              taskOutputParameter:
+                outputParameterKey: mlflow_run_id
+                producerTask: tune-model
+        taskInfo:
+          name: evaluate-gate
+      prepare-data:
+        cachingOptions: {}
+        componentRef:
+          name: comp-prepare-data
+        inputs:
+          parameters:
+            expected_data_md5:
+              componentInputParameter: expected_data_md5
+        taskInfo:
+          name: prepare-data
+      tune-model:
+        cachingOptions: {}
+        componentRef:
+          name: comp-tune-model
+        dependentTasks:
+        - prepare-data
+        inputs:
+          artifacts:
+            processed_data:
+              taskOutputArtifact:
+                outputArtifactKey: processed_data
+                producerTask: prepare-data
+            split_summary:
+              taskOutputArtifact:
+                outputArtifactKey: split_summary
+                producerTask: prepare-data
+        taskInfo:
+          name: tune-model
+  inputDefinitions:
+    parameters:
+      build_image:
+        defaultValue: false
+        isOptional: true
+        parameterType: BOOLEAN
+      expected_data_md5:
+        parameterType: STRING
+      package_rejected:
+        defaultValue: false
+        isOptional: true
+        parameterType: BOOLEAN
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.1
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-bento-build-context:
+          imagePullPolicy: IfNotPresent
+        exec-evaluate-gate:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials
+        exec-package-candidate:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials
+        exec-prepare-data:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials
+        exec-register-candidate:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials
+        exec-tune-model:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials

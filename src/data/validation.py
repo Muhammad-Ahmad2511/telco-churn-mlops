@@ -5,9 +5,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import logging
-import sys
 from pathlib import Path
 
 import pandas as pd
@@ -82,9 +83,17 @@ def validate_raw(df: pd.DataFrame) -> pd.DataFrame:
     return validated
 
 
-def validate_file(path: str) -> pd.DataFrame:
+def validate_file_with_md5(path: str | Path) -> tuple[pd.DataFrame, str]:
+    """Validate a CSV and return the MD5 of the exact bytes that were parsed."""
+    content = Path(path).read_bytes()
+    validated = validate_raw(pd.read_csv(io.BytesIO(content)))
+    data_md5 = hashlib.md5(content, usedforsecurity=False).hexdigest()
+    return validated, data_md5
+
+
+def validate_file(path: str | Path) -> pd.DataFrame:
     """Read a CSV and validate it."""
-    return validate_raw(pd.read_csv(path))
+    return validate_file_with_md5(path)[0]
 
 
 def write_report(df: pd.DataFrame, csv_path: str, report_path: str) -> None:
@@ -101,16 +110,22 @@ def write_report(df: pd.DataFrame, csv_path: str, report_path: str) -> None:
     Path(report_path).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
-if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate the raw Telco churn CSV.")
     parser.add_argument("csv_path", nargs="?", default="data/raw/telco_churn.csv")
     parser.add_argument("--report", help="write a JSON summary here when validation passes")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
-        validated = validate_file(args.csv_path)
+        validated, data_md5 = validate_file_with_md5(args.csv_path)
     except pa.errors.SchemaErrors as err:
         logger.error("Validation FAILED:\n%s", err.failure_cases)
-        sys.exit(1)
+        return 1
     if args.report:
         write_report(validated, args.csv_path, args.report)
+    print(data_md5, flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    raise SystemExit(main())

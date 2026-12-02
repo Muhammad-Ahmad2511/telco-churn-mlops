@@ -1,0 +1,16 @@
+# Allow-list for docker/Dockerfile.ml: nothing is sent to the build unless listed here.
+# (Used instead of the root .dockerignore, which excludes data/ and would drop the
+# DVC pointer file.) Secrets, .env, .git and datasets never enter the build context.
+*
+!requirements-ml.txt
+!requirements-feast.txt
+!.dvc/
+!.dvc/config
+!.dvcignore
+!data/
+!data/raw/
+!data/raw/telco_churn.csv.dvc
+!configs/
+!src/
+!bentofile.yaml
+**/__pycache__

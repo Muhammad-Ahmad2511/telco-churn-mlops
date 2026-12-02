@@ -1,0 +1,8 @@
+# Kubeflow Pipelines SDK, used only to compile the pipeline (separate environment:
+# its dependencies are not installed next to the main project's pins).
+#   uv venv --python 3.12 .venv-kfp
+#   uv pip install --python .venv-kfp\Scripts\python.exe -r requirements-kfp.txt
+# The SDK should match the 2.18 backend that is installed in the cluster.
+kfp==2.18.1
+kfp-kubernetes==2.18.1
+pytest==9.2.0
