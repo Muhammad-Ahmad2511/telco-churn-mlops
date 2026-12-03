@@ -34,6 +34,9 @@ BENTO_TAG = re.compile(r"[a-z0-9_.\-]+:[a-z0-9_.\-]+")
 BENTO_TAG_PREFIX = "__tag__:"
 DECISION = re.compile(r"Decision:\s*([A-Za-z_]+)")
 METRIC_TOLERANCE = 1e-6
+# src.models.tune writes test metrics to metrics.json rounded to this many decimals,
+# while MLflow keeps full precision: round MLflow's value the same way before comparing.
+REPORT_METRIC_DECIMALS = 4
 
 
 def _write_text(path: str | Path, text: str) -> None:
@@ -230,7 +233,7 @@ def evaluate(metrics_path: str | Path, run_id: str, out_path: str | Path,
         )
     for name, value in result["test"].items():
         stored = run.data.metrics.get(name)
-        if stored is None or abs(stored - value) > METRIC_TOLERANCE:
+        if stored is None or abs(round(stored, REPORT_METRIC_DECIMALS) - value) > METRIC_TOLERANCE:
             raise SystemExit(f"MLflow run {run_id} metric {name}={stored} differs from {value}")
 
     print("thresholds:", thresholds)

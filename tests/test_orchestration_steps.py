@@ -267,7 +267,17 @@ def test_gate_rejects_an_mlflow_run_with_a_different_verdict(workdir, monkeypatc
         steps.evaluate(workdir / "m.json", "r", workdir / "gate")
 
 
-@pytest.mark.parametrize("logged", [{}, {**GOOD, "f1": 0.5}])
+def test_gate_accepts_full_precision_mlflow_metrics_rounded_in_the_report(workdir, monkeypatch):
+    # Real case from the first KFP run: metrics.json said 0.758, MLflow 0.7579843860894251.
+    import mlflow
+
+    _write_metrics(workdir / "m.json", {**GOOD, "accuracy": 0.758})
+    logged = {**GOOD, "accuracy": 0.7579843860894251}
+    monkeypatch.setattr(mlflow, "get_run", lambda rid: _run({"quality_gate": "passed"}, logged))
+    assert steps.evaluate(workdir / "m.json", "r", workdir / "gate") is True
+
+
+@pytest.mark.parametrize("logged", [{}, {**GOOD, "f1": 0.5}, {**GOOD, "f1": 0.6302}])
 def test_gate_rejects_metrics_missing_or_different_in_mlflow(workdir, monkeypatch, logged):
     import mlflow
 
