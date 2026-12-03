@@ -1,11 +1,14 @@
 # Airflow + Kubeflow Pipelines (spec 3.4, 3.11 and 9)
 
-> **Status: compiled and unit-tested. Historical runtime checks reported Kubernetes 1.37 and the
-> KFP 2.18.2 API server as running and healthy, and confirmed that the Airflow scheduler could
-> reach the KFP API health endpoint. These point-in-time checks do not guarantee current health.
-> The actual Airflow-triggered KFP pipeline submission and execution have not yet been verified.**
-> Recheck runtime health before a run and replace this note with dated evidence only after a
-> pipeline run has actually succeeded.
+> **Status (2026-12-03): verified end to end.** Airflow run `manual__2026-12-03T19:02:54`
+> (`simulate=drift`, `orchestrator=kubeflow`, `package_rejected=true`, `build_image=false`)
+> submitted KFP run `telco-churn-training-20261203-190313` to standalone **KFP 2.18.3** on the
+> `telco` kind cluster. The run finished `SUCCEEDED` after 11 min 8 s: `prepare_data`,
+> `tune_model`, `evaluate_gate`, `register_candidate` (version 5 → `@candidate`, compare
+> decision `REJECT`, production unchanged) and `package_candidate` completed; the image build
+> was skipped by its condition. Airflow marked `trigger_kubeflow` and the DAG run successful.
+> An earlier run on the same day failed at `evaluate_gate` (fixed in PR #24), and Airflow
+> correctly marked `trigger_kubeflow` failed. The Kaniko image build has never been run.
 
 ## Roles of the two tools
 
@@ -32,21 +35,69 @@ local `--data-file` MD5 fallback.
 state (including `SKIPPED`) or a timeout exits 1. API/input errors and invalid CLI arguments exit
 2. With `--no-wait`, exit 0 confirms successful submission only, not successful execution.
 
-## Prerequisites before a pipeline run
+## Setup runbook (the configuration that ran successfully)
 
-- The `kubeflow` namespace must contain the Kubernetes Secret `dagshub-credentials` with keys
-  `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME` and `MLFLOW_TRACKING_PASSWORD`. Supply their
-  values securely; do not put credentials in the repository or image.
-- The project component image `telco-ml:kfp-local` must be built and loaded into the existing
-  `telco` Kind cluster before execution. From the repository root in PowerShell, use
-  `.\docker\build_ml_image.ps1 -LoadIntoKind`. The script refuses to build from a dirty Git
-  working tree; satisfy that check without bypassing it.
-- The DAG reads the Airflow Variable `KFP_HOST` when rendering the submit task. For the current
-  network setup, set that Variable to `http://telco-control-plane:8888`. Setting `KFP_HOST` in
-  Docker Compose only creates a container environment variable; it does not create the Airflow
-  Variable. In particular, the Compose default `http://host.docker.internal:8888` is not a
-  substitute for the required Variable in this setup. The standalone submitter requires a valid
-  `--host` or `KFP_HOST` and rejects missing or malformed values instead of defaulting to localhost.
+All commands run from the repository root in PowerShell. They assume the `telco` kind cluster
+from [k8s/README.md](../k8s/README.md) and the Airflow stack from `docker/airflow/` exist.
+
+1. **Install standalone KFP from a pinned release.** Do not use `master` images: their driver
+   needs an Argo executor plugin that the standalone manifests do not install, and every run
+   then fails with `no plugin executed the template`. Wait until every deployment is Available;
+   on a 16 GB laptop this took well over 25 minutes.
+   ```powershell
+   kubectl --context kind-telco apply -k "github.com/kubeflow/pipelines/manifests/kustomize/cluster-scoped-resources?ref=2.18.3"
+   kubectl --context kind-telco wait --for condition=established --timeout=60s crd/applications.app.k8s.io
+   kubectl --context kind-telco apply -k "github.com/kubeflow/pipelines/manifests/kustomize/env/platform-agnostic?ref=2.18.3"
+   kubectl --context kind-telco wait --for=condition=Available deployment --all -n kubeflow --timeout=40m
+   ```
+   If `ml-pipeline-ui` stays in `CreateContainerConfigError` (missing `signing-secret`), its
+   one-time job failed: delete the job `ml-pipeline-ui-signing-key-init-*` and re-run the
+   `platform-agnostic` apply command.
+2. **MLflow/DagsHub credentials** for the components, from the git-ignored `.env` (keys
+   `MLFLOW_TRACKING_URI`, `MLFLOW_TRACKING_USERNAME`, `MLFLOW_TRACKING_PASSWORD`; no values are
+   printed or committed):
+   ```powershell
+   kubectl --context kind-telco -n kubeflow create secret generic dagshub-credentials --from-env-file=.env
+   ```
+3. **Component image** `telco-ml:kfp-local`, built from a clean, committed tree and loaded into
+   kind (the script refuses a dirty tree; untracked files count):
+   ```powershell
+   .\docker\build_ml_image.ps1 -LoadIntoKind
+   ```
+4. **Network path from Airflow to KFP.** Airflow (Docker Compose) and kind are on different
+   Docker networks, so the KFP API is port-forwarded to the Windows host and Airflow reaches it
+   through `host.docker.internal`. Keep this terminal open for the whole run:
+   ```powershell
+   kubectl --context kind-telco -n kubeflow port-forward svc/ml-pipeline 8888:8888
+   ```
+   and set the Airflow Variable once (the Compose `KFP_HOST` environment value does not create
+   it):
+   ```powershell
+   docker exec telco-airflow-airflow-scheduler-1 airflow variables set KFP_HOST http://host.docker.internal:8888
+   ```
+   This is a local demonstration path, not a production design. Port-forwards drop when a pod
+   restarts; run the command again if it exits.
+5. **Optional UI** for screenshots (it may drop; re-run it):
+   ```powershell
+   kubectl --context kind-telco -n kubeflow port-forward svc/ml-pipeline-ui 8081:80
+   ```
+   then open `http://localhost:8081`.
+6. **Run it.** In the Airflow UI (`http://localhost:8080`), unpause
+   `telco_churn_ml_orchestrator` and trigger it with `simulate=drift`, `orchestrator=kubeflow`,
+   `package_rejected=true`, `build_image=false`. Unpausing also enables the daily 02:00 UTC
+   schedule.
+
+The standalone submitter requires a valid `--host` or `KFP_HOST` and rejects missing or
+malformed values instead of defaulting to localhost.
+
+### Troubleshooting seen in practice
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `trigger_kubeflow`: `Name or service not known` / `Connection refused` | Wrong `KFP_HOST`, or the port-forward is not running | Step 4 |
+| Run fails at `root-driver`: `no plugin executed the template` | KFP installed from `master` images | Reinstall the pinned release (step 1) |
+| Pods restart, `etcdserver: request timed out` in controller logs | The laptop is out of memory | Close other applications; scale the API to 1 replica during runs |
+| `evaluate_gate` fails: `metric accuracy=... differs from ...` | Fixed in PR #24 (report rounding vs MLflow precision) | Rebuild the component image from current `main` (step 3) |
 
 ## The pipeline
 
@@ -70,8 +121,9 @@ Runtime parameters: `expected_data_md5` (required), `package_rejected` (default 
 
 In the compiled graph, outputs are declared as KFP artifacts or parameters, and pipeline channels
 pass consumed outputs between tasks. The `splits` artifact is produced by `prepare_data` but is not
-passed downstream; `tune_model` receives `processed_data` and `split_summary`. Artifact writes to
-the configured KFP artifact store are intended but have not been verified with a pipeline run.
+passed downstream; `tune_model` receives `processed_data` and `split_summary`. In the verified
+run the artifacts were written to the KFP artifact store (SeaweedFS), for example `comparison`
+under `minio://mlpipeline/v2/artifacts/telco-churn-training/<run id>/register-candidate/`.
 
 **Conditional execution.** A failed gate skips registration. The training step runs without
 `--enforce-gate`, so a failed gate is handled by the condition and the run still finishes cleanly.
@@ -102,8 +154,8 @@ The guarantee is "the image was built from a clean commit", not "the tree is cle
 
 | Part | Status |
 |---|---|
-| Registration and comparison | Logic unit-tested with mocked MLflow and git; never run against your registry |
-| Bento build and export | Run for real in the sandbox with BentoML 1.4.40 (two defects found and fixed: the `__tag__:` prefix and the `.bento` suffix) |
+| Registration and comparison | **Ran in KFP on 2026-12-03** against the DagsHub registry: version 5 registered as `@candidate`, compare decision `REJECT` (identical metrics to production v2), production alias unchanged |
+| Bento build and export | **Ran in KFP on 2026-12-03** (`package_candidate` succeeded). Earlier sandbox run with BentoML 1.4.40 found and fixed two defects: the `__tag__:` prefix and the `.bento` suffix |
 | Build context | Run for real on an exported Bento; the Dockerfile uses no BuildKit-only syntax |
 | Image build with kaniko | **Compiled only.** Never run. Needs `ghcr.io/osscontainertools/kaniko:v1.29.1` to exist (`docker manifest inspect` it first) and the `tar://` context syntax to work as documented. Saves a tarball; **no registry push** |
 
@@ -112,29 +164,21 @@ build-ready context and a verified Bento, but the container image is not built i
 
 ## Known gaps and unverified assumptions
 
-- The actual Airflow-triggered KFP pipeline submission and execution have not yet been verified.
-  API-server health and scheduler connectivity do not establish that a pipeline run succeeds.
-- The component image `telco-ml:kfp-local` has been built successfully but has not been loaded
-  into the existing `telco` Kind cluster. The pipeline has not yet been run. The image runs as
-  root.
+- One verified run, on a local kind cluster; not a continuously operated or production cluster.
+- The component image runs as root.
 - `promote compare` emits `Decision: PROMOTE` or `Decision: REJECT`. Only `REJECT` blocks packaging
   by default; if no decision is parsed, packaging is skipped unless `package_rejected` is true.
 - Pods need outbound access to DagsHub and PyPI (during `bentoml build` and the optional image
   build). The optional build also needs Docker Hub for base images and GHCR (`ghcr.io`) to pull
   the Kaniko component image.
-- The compiled pipeline uses KFP SDK 2.18.1 (`requirements-kfp.txt`); the current server was
-  reported as 2.18.2. This SDK/server combination has not been verified by an actual submission
-  and execution.
+- The compiled pipeline uses KFP SDK 2.18.1 (`requirements-kfp.txt`); it ran successfully on the
+  2.18.3 server.
 - `tune` is limited to 3 GB of memory; its real peak has not been measured.
-- Earlier read-only checks reported that the Airflow scheduler could reach the KFP API health
-  endpoint and was attached to Docker's existing `kind` bridge network. The port-forward was
-  reported running inside `telco-control-plane` with
-  `kubectl -n kubeflow port-forward --address 0.0.0.0 svc/ml-pipeline 8888:8888`. These are
-  point-in-time checks, not guarantees of current state. The port-forward is not Docker-published
-  to a Windows host port; it listens on the control-plane container's network interfaces. If the
-  control-plane container restarts, the port-forward process must be restarted. Health-endpoint
-  reachability confirms API connectivity only; it does not verify pipeline submission, execution
-  or artifact writes.
+- The Airflow-to-KFP path depends on a host port-forward (setup step 4), which stops when its
+  terminal closes or the API pod restarts. A production setup would use an in-cluster or
+  ingress endpoint with authentication.
+- On a 16 GB laptop, KFP, kind and Airflow together leave little free memory; the control plane
+  restarted several times during the work.
 - Feast is a standalone demonstration and is not used by this pipeline.
 
 ## Tests and where they run
