@@ -45,7 +45,7 @@ The focus of the project is the **MLOps lifecycle around the model**, more than 
 | `src/features/preprocessing.py` | Type fixes, train/val/test split, scikit-learn preprocessing pipeline |
 | `src/models/` | `train.py` (baseline), `tune.py` (model comparison), `evaluate.py` (metrics and quality gate), `register.py`, `promote.py` |
 | `src/serving/` | Flask app, request schema, model loader, Prometheus metrics |
-| `src/monitoring/` | `monitor.py` (drift and data quality), `fairness.py`, `traffic.py` (simulated traffic for dashboards and alerts) |
+| `src/monitoring/` | `monitor.py` (drift and data quality), `performance.py` (accuracy on labelled outcomes), `fairness.py`, `traffic.py` (simulated traffic for dashboards and alerts) |
 | `src/orchestration/steps.py` | Step logic run by the Kubeflow components |
 | `pipelines/airflow/dags/` | Airflow DAG `telco_churn_ml_orchestrator` |
 | `pipelines/kubeflow/` | KFP components, `pipeline_definition.py`, `compiled_pipeline.yaml`, `submit_pipeline.py` |
@@ -188,13 +188,21 @@ The full runbook (one-time setup in AWS CloudShell, deploy, test, CloudWatch, ro
 
 Cost control: a budget alert ($100, notifications at 85% and 100%); the smallest Fargate size that fits (0.5 vCPU / 1 GB); the service is scaled to 0 between demos; everything is deleted after the final demo (runbook "Cleanup").
 
-## 9. Drift monitoring and fairness
+## 9. Drift, model performance and fairness
 
 ```powershell
 .venv\Scripts\python -m src.monitoring.monitor --exit-code                    # unchanged sample: no drift, exit code 0
 .venv\Scripts\python -m src.monitoring.monitor --simulate drift --exit-code   # SIMULATED drift: exit code 2 = retrain
 .venv\Scripts\python -m src.monitoring.fairness                               # per-group metrics (gender, SeniorCitizen) + permutation importance
 ```
+Model performance once the real outcomes (churned or not) are known:
+```powershell
+.venv\Scripts\python -m src.monitoring.performance --exit-code                     # held-out test split
+.venv\Scripts\python -m src.monitoring.performance --simulate degrade --exit-code  # SIMULATED degradation
+.venv\Scripts\python -m src.monitoring.performance --labels new_labelled.csv --exit-code
+```
+It scores the `@production` model on labelled data against the same quality gate as training (recall ≥ 0.60, F1 ≥ 0.55) and returns **2** when the gate fails, the same retraining signal as the drift check. Report: `reports/performance/performance_report.json`. Measured on 2026-12-04 with production v2 on 1,409 test rows: recall 0.773, F1 0.629 (pass); with simulated degradation, recall 0.534 (fail, exit 2).
+
 The drift check uses a KS test (numeric) and a chi-square test (categorical) against the training data. With `--exit-code` it returns **2** when drift is found, which is the signal the Airflow DAG uses to retrain. Fairness results and risks: [docs/FAIRNESS_AND_RISKS.md](docs/FAIRNESS_AND_RISKS.md).
 
 ## 10. Airflow orchestration
