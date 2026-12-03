@@ -4,8 +4,8 @@ End-to-end MLOps system for **telecom customer churn prediction**. Given a custo
 
 The focus of the project is the **MLOps lifecycle around the model**, more than model accuracy: versioned data, tracked experiments, automated quality gates, containerised serving, cloud deployment, orchestration, monitoring, and controlled promotion and rollback.
 
-> **Status (2026-11-23):** working and demonstrated: DVC pipeline, MLflow tracking and registry, promotion and rollback, CI/CD with gates, Flask API in Docker, Prometheus and Grafana with alerts, AWS ECS Fargate deployment, Kubernetes on kind.
-> **In progress:** Kubeflow Pipelines, Airflow orchestration and retraining trigger, Evidently drift, Feast, BentoML, REPORT.md.
+> **Status (2026-12-04):** working and demonstrated: DVC pipeline, MLflow tracking and registry, promotion and rollback, CI/CD with gates, Flask API in Docker, Prometheus and Grafana with alerts, AWS ECS Fargate deployment (now scaled to 0 between demos), Kubernetes on kind, drift detection (custom KS/chi-square), Airflow DAG with drift-triggered retraining, and **Airflow triggering a Kubeflow Pipelines run that succeeded end to end** (2026-12-03).
+> **Partial, stated honestly:** Feast works standalone but is not used by training or the API; the BentoML Bento is built inside the Kubeflow pipeline but its container has not been run in Docker; the optional Kaniko image build in Kubeflow has never run.
 
 ---
 
@@ -32,6 +32,9 @@ The focus of the project is the **MLOps lifecycle around the model**, more than 
           ├─ Docker Compose: API + Prometheus + Grafana (dashboard, 5+2 alerts)
           ├─ Kubernetes (kind): 3 replicas, probes, NodePort Service
           └─ AWS ECS Fargate
+
+ Airflow (daily) : ingest → validate → drift check ──drift──► retrain with dvc repro, or
+                   submit the Kubeflow pipeline on kind → register @candidate → compare
 ```
 
 ## Repository layout
@@ -42,16 +45,21 @@ The focus of the project is the **MLOps lifecycle around the model**, more than 
 | `src/features/preprocessing.py` | Type fixes, train/val/test split, scikit-learn preprocessing pipeline |
 | `src/models/` | `train.py` (baseline), `tune.py` (model comparison), `evaluate.py` (metrics and quality gate), `register.py`, `promote.py` |
 | `src/serving/` | Flask app, request schema, model loader, Prometheus metrics |
-| `src/monitoring/traffic.py` | Simulated traffic generator for dashboards and alert demos |
+| `src/monitoring/` | `monitor.py` (drift and data quality), `fairness.py`, `traffic.py` (simulated traffic for dashboards and alerts) |
+| `src/orchestration/steps.py` | Step logic run by the Kubeflow components |
+| `pipelines/airflow/dags/` | Airflow DAG `telco_churn_ml_orchestrator` |
+| `pipelines/kubeflow/` | KFP components, `pipeline_definition.py`, `compiled_pipeline.yaml`, `submit_pipeline.py` |
+| `feature_store/` | Feast feature repository ([feature_store/README.md](feature_store/README.md)) |
+| `src/serving/bentoml_*.py`, `bentofile.yaml` | BentoML serving path ([docs/BENTOML.md](docs/BENTOML.md)) |
 | `configs/` | Pipeline and model configuration (thresholds, tuning grid, promotion rule) |
 | `dvc.yaml`, `dvc.lock`, `reports/` | Reproducible pipeline and its outputs |
-| `docker/` | `Dockerfile.api`, `docker-compose.yml` |
+| `docker/` | `Dockerfile.api`, `docker-compose.yml`, `Dockerfile.ml` and `build_ml_image.ps1` (Kubeflow component image), `airflow/` (Airflow Compose stack) |
 | `monitoring/` | Prometheus config and alert rules, Grafana provisioning and dashboard |
 | `k8s/` | kind cluster config, Deployment, Service ([k8s/README.md](k8s/README.md)) |
 | `deploy/aws/`, `.github/workflows/deploy.yml` | AWS task definition, IAM policies, CD workflow |
 | `.github/workflows/ci.yml` | CI quality gates |
-| `docs/` | [AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md), [REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) |
-| `tests/` | 101 tests: data, unit, model, API, metrics, promotion, traffic |
+| `docs/` | [AWS_DEPLOYMENT.md](docs/AWS_DEPLOYMENT.md), [REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md), [KUBEFLOW.md](docs/KUBEFLOW.md), [BENTOML.md](docs/BENTOML.md), [FAIRNESS_AND_RISKS.md](docs/FAIRNESS_AND_RISKS.md) |
+| `tests/` | pytest suite: data, unit, model, API, integration, regression, metrics, promotion, drift, fairness, features, Airflow DAG and Kubeflow pipeline |
 
 ---
 
@@ -104,7 +112,7 @@ The project uses **DagsHub** for the DVC data remote and the MLflow tracking ser
 .venv\Scripts\ruff check .
 .venv\Scripts\pytest -q
 ```
-Expected: `All checks passed!` and `101 passed`. The same checks, plus `bandit`, `pip-audit`, a Docker build, a Trivy scan and a container smoke test, run in GitHub Actions on every pull request. `main` is protected, so a failing check blocks the merge.
+Expected: `All checks passed!` and no failed tests (a few tests are skipped when optional packages such as Airflow or Feast are not installed in the venv). The same checks, plus `bandit`, `pip-audit`, a Docker build, a Trivy scan and a container smoke test, run in GitHub Actions on every pull request. `main` is protected, so a failing check blocks the merge.
 
 ## 3. Train: the reproducible pipeline
 
@@ -127,7 +135,9 @@ Expected: `All checks passed!` and `101 passed`. The same checks, plus `bandit`,
 ```
 Promotion rule: the candidate passed the quality gate, **and** F1 ≥ production + 0.005, **and** recall ≥ production − 0.02. Every decision is logged in MLflow. Promotion is a **manual** step, never automatic.
 
-**Current registry:** v1 Logistic Regression (recall 0.783, F1 0.613) · **v2 Random Forest @production** (recall 0.773, F1 0.629, ROC-AUC 0.839).
+**Current registry:** v1 Logistic Regression (recall 0.783, F1 0.613) · **v2 Random Forest @production** (recall 0.773, F1 0.629, ROC-AUC 0.839) · v5 @candidate, retrained by the Kubeflow run on 2026-12-03 and rejected by `compare` (same metrics as production, so no F1 gain).
+
+To go back to a specific version, use `python -m src.models.promote rollback --to-version 2`.
 
 ## 5. Run the API locally
 
@@ -178,6 +188,39 @@ The full runbook (one-time setup in AWS CloudShell, deploy, test, CloudWatch, ro
 
 Cost control: a budget alert ($100, notifications at 85% and 100%); the smallest Fargate size that fits (0.5 vCPU / 1 GB); the service is scaled to 0 between demos; everything is deleted after the final demo (runbook "Cleanup").
 
+## 9. Drift monitoring and fairness
+
+```powershell
+.venv\Scripts\python -m src.monitoring.monitor --exit-code                    # unchanged sample: no drift, exit code 0
+.venv\Scripts\python -m src.monitoring.monitor --simulate drift --exit-code   # SIMULATED drift: exit code 2 = retrain
+.venv\Scripts\python -m src.monitoring.fairness                               # per-group metrics (gender, SeniorCitizen) + permutation importance
+```
+The drift check uses a KS test (numeric) and a chi-square test (categorical) against the training data. With `--exit-code` it returns **2** when drift is found, which is the signal the Airflow DAG uses to retrain. Fairness results and risks: [docs/FAIRNESS_AND_RISKS.md](docs/FAIRNESS_AND_RISKS.md).
+
+## 10. Airflow orchestration
+
+```powershell
+docker compose -f docker/airflow/docker-compose.yml build
+docker compose -f docker/airflow/docker-compose.yml up airflow-init
+docker compose -f docker/airflow/docker-compose.yml up -d
+```
+UI: http://localhost:8080 (login `airflow` / `airflow`). MLflow credentials are read from the git-ignored `.env`.
+
+DAG `telco_churn_ml_orchestrator` (daily at 02:00 UTC, or triggered by hand):
+
+```
+ingest -> validate -> drift_check --(no drift)--> skip_retrain ------------------------------> finish
+                                  \-(drift)----> retrain (dvc repro) -> register_candidate -> compare_candidate -> finish
+                                                 or trigger_kubeflow (orchestrator=kubeflow)
+```
+Trigger parameters: `simulate` (`none`/`drift`), `orchestrator` (`dvc`/`kubeflow`), `package_rejected` and `build_image` (Kubeflow only). The DAG never promotes; promotion stays manual (section 4).
+
+## 11. Kubeflow Pipelines
+
+The same steps (validate, preprocess, tune, evaluate gate, register, compare, Bento package) run as a Kubeflow pipeline on the kind cluster. Airflow submits it when triggered with `orchestrator=kubeflow`. A run started from Airflow succeeded end to end on 2026-12-03.
+
+The setup runbook (KFP 2.18.3 install, credentials secret, component image, port-forward and the `KFP_HOST` Airflow Variable) and the troubleshooting table are in [docs/KUBEFLOW.md](docs/KUBEFLOW.md).
+
 ---
 
 ## Automated vs manual steps
@@ -185,8 +228,9 @@ Cost control: a budget alert ($100, notifications at 85% and 100%); the smallest
 | Step | Type |
 |---|---|
 | Lint, tests, security scans, Docker build and smoke test on every PR | **Automated**, blocks the merge on failure |
-| Data validation and training (`dvc repro`) | Automated pipeline, started manually (Airflow scheduling in progress) |
-| Registering a gate-passed model as `@candidate` | Manual command; refuses failed or uncommitted runs |
+| Data validation, drift check and retraining | **Automated**: Airflow DAG daily at 02:00 UTC; retrains (DVC or Kubeflow) only when drift is found |
+| Registering a retrained model as `@candidate` and comparing it | Automated inside the Airflow DAG / Kubeflow pipeline |
+| Registering a gate-passed model as `@candidate` outside the DAG | Manual command; refuses failed or uncommitted runs |
 | Promoting `@candidate` to `@production` | **Manual approval** (`promote.py`, rule-based, logged) |
 | Deploying to AWS | Automatic after CI on `main`, then **manual approval** in GitHub |
 | Rollback | Manual command (`promote.py rollback`, or redeploy a previous image) |
@@ -197,4 +241,4 @@ IBM **Telco Customer Churn** sample dataset (7,043 customers, 21 columns, 26.5% 
 
 ## Team
 
-Course project for a team of three. Individual contributions are listed in REPORT.md.
+Course project for a team of three. Individual contributions are listed in the project report.
