@@ -19,3 +19,11 @@ simulation:
     Contract: Month-to-month
     InternetService: Fiber optic
     PaymentMethod: Electronic check
+
+# Model performance once ground-truth labels are known (src/monitoring/performance.py).
+# The gate itself is the training quality gate in configs/model_params.yaml (thresholds).
+performance:
+  min_rows: 200               # refuse to judge performance on tiny samples
+  report_dir: reports/performance
+  simulation:
+    flip_share: 0.3           # SIMULATED degradation: 30% of non-churners turn out to churn

@@ -54,7 +54,16 @@ jobs:
           dvc remote modify origin --local auth basic
           dvc remote modify origin --local user "$DAGSHUB_USERNAME"
           dvc remote modify origin --local password "$DAGSHUB_TOKEN"
-          dvc pull
+          # DagsHub sometimes times out or cuts a transfer short; retry before failing.
+          for attempt in 1 2 3; do
+            dvc pull && break
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::dvc pull failed 3 times (DagsHub unavailable?)"
+              exit 1
+            fi
+            echo "dvc pull failed (attempt $attempt of 3), retrying in 30 s"
+            sleep 30
+          done
 
       - name: Run tests (pytest)
         run: pytest -v --junitxml=test-reports/junit.xml
