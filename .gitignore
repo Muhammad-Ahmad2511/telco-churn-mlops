@@ -13,6 +13,7 @@ __pycache__/
 htmlcov/
 test-reports/
 reports/drift/
+reports/performance/
 
 # data (tracked by DVC, not git)
 data/raw/*.csv
