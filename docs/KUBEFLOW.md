@@ -8,7 +8,7 @@
 > decision `REJECT`, production unchanged) and `package_candidate` completed; the image build
 > was skipped by its condition. Airflow marked `trigger_kubeflow` and the DAG run successful.
 > An earlier run on the same day failed at `evaluate_gate` (fixed in PR #24), and Airflow
-> correctly marked `trigger_kubeflow` failed. The Kaniko image build has never been run.
+> correctly marked `trigger_kubeflow` failed. For the in-cluster image build see below.
 
 > **Step B across pods (2026-12-04):** KFP run `e067b4aa-7aed-41f6-b1ff-466f7be679c4`
 > (submitted with `submit_pipeline.py`, image built from commit `5406552`) finished `SUCCEEDED`
@@ -19,6 +19,30 @@
 > single-process tuning (Random Forest 300/16/5; test recall 0.7727, F1 0.6289, ROC AUC 0.8394),
 > the gate passed, version 6 was registered as `@candidate`, `compare` rejected it (no F1 gain)
 > and packaging was skipped by its condition. `@production` stayed on version 2.
+
+> **Packaging and in-cluster image build (2026-12-04):** three runs with
+> `package_rejected=true`, `build_image=true`. Run `d678478a` failed at `package_candidate`:
+> the component image allow-list did not include `src/serving/settings.py` (added for the
+> dev/prod configuration), fixed together with a test that checks every imported module is in
+> the image. Run `c757e9cd` packaged the Bento and built the context, then kaniko failed with
+> "unknown build context prefix": the KFP 2.18 launcher passed `dsl.ConcatPlaceholder`
+> unresolved; fixed by a plain `tar://{{...}}` string (test updated). Run `f4d4311d`
+> (`telco-churn-training-67x5p`): `package_candidate` and `bento_build_context` succeeded,
+> kaniko resolved the context, pulled `python:3.12-slim` and parsed the Bento Dockerfile, then
+> stopped with `chown /etc/gshadow: operation not permitted`. KFP 2.18 drops **all** Linux
+> capabilities from task containers (`securityContext.capabilities.drop: [ALL]`, enforced by
+> the backend; `kfp.kubernetes.set_security_context` cannot add capabilities), and kaniko needs
+> CHOWN/SETUID/SETGID/FOWNER while unpacking the base image.
+>
+> **Image build verified (run `30eb813b`, `telco-churn-training-8pmdd`, 2026-12-04):** the
+> capabilities were granted through the API server's `COMPILED_PIPELINE_SPEC_PATCH` (see
+> "Enabling the kaniko build" below). The whole graph succeeded in about 41 minutes: kaniko
+> built the Bento's Dockerfile and saved the image as the `image_tar` artifact
+> (`--no-push`). Its first attempt built the image but the Argo `wait` container lost the
+> Kubernetes API (`connection refused`, laptop memory pressure); Argo's retry ran the step
+> again and it succeeded. The patch was removed after the run.
+> These runs registered versions 7 to 10 as `@candidate` (all rejected by `compare`);
+> `@production` stayed on version 2.
 
 ## Roles of the two tools
 
@@ -171,10 +195,32 @@ The guarantee is "the image was built from a clean commit", not "the tree is cle
 | Registration and comparison | **Ran in KFP on 2026-12-03** against the DagsHub registry: version 5 registered as `@candidate`, compare decision `REJECT` (identical metrics to production v2), production alias unchanged |
 | Bento build and export | **Ran in KFP on 2026-12-03** (`package_candidate` succeeded). Earlier sandbox run with BentoML 1.4.40 found and fixed two defects: the `__tag__:` prefix and the `.bento` suffix |
 | Build context | Run for real on an exported Bento; the Dockerfile uses no BuildKit-only syntax |
-| Image build with kaniko | **Compiled only.** Never run. Needs `ghcr.io/osscontainertools/kaniko:v1.29.1` to exist (`docker manifest inspect` it first) and the `tar://` context syntax to work as documented. Saves a tarball; **no registry push** |
+| Image build with kaniko | **Ran in KFP on 2026-12-04** (run `30eb813b`), after granting the capabilities below. Saves a tarball as the `image_tar` artifact; **no registry push** |
 
-If the kaniko step cannot be made to work in kind, the exact gap is: *the pipeline produces a
-build-ready context and a verified Bento, but the container image is not built inside KFP.*
+### Enabling the kaniko build
+
+KFP 2.18 adds `capabilities.drop: [ALL]` to every task container, and kaniko (running as
+root) needs a few capabilities to unpack the base image. The API server applies
+`COMPILED_PIPELINE_SPEC_PATCH` as a strategic merge patch to the compiled workflow `spec`, so
+an administrator can add them through Argo's `templateDefaults`. Run from Git Bash (the
+`kubeflow` namespace enforces the `baseline` Pod Security level, which allows these five):
+
+```bash
+kubectl --context kind-telco -n kubeflow set env deploy/ml-pipeline 'COMPILED_PIPELINE_SPEC_PATCH={"templateDefaults":{"container":{"securityContext":{"capabilities":{"add":["CHOWN","DAC_OVERRIDE","FOWNER","SETUID","SETGID"]}}}}}'
+kubectl --context kind-telco -n kubeflow rollout status deploy/ml-pipeline --timeout=240s
+```
+
+Restart the `svc/ml-pipeline` port-forward, submit with `--build-image true`, and remove the
+patch afterwards:
+
+```bash
+kubectl --context kind-telco -n kubeflow set env deploy/ml-pipeline 'COMPILED_PIPELINE_SPEC_PATCH={}'
+```
+
+The patch applies to **every** task of runs submitted while it is set, not only kaniko. The
+other tasks run as non-root, so the added capabilities stay in their bounding set and are not
+effective. This is acceptable on a local demonstration cluster; a shared cluster would use a
+remote builder or a dedicated build namespace instead.
 
 ## Known gaps and unverified assumptions
 

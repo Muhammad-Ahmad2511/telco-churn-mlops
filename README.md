@@ -5,7 +5,7 @@ End-to-end MLOps system for **telecom customer churn prediction**. Given a custo
 The focus of the project is the **MLOps lifecycle around the model**, more than model accuracy: versioned data, tracked experiments, automated quality gates, containerised serving, cloud deployment, orchestration, monitoring, and controlled promotion and rollback.
 
 > **Status (2026-12-04):** working and demonstrated: DVC pipeline, MLflow tracking and registry, promotion and rollback, CI/CD with gates, Flask API in Docker, Prometheus and Grafana with alerts, AWS ECS Fargate deployment (now scaled to 0 between demos), Kubernetes on kind, drift detection (custom KS/chi-square), Airflow DAG with drift-triggered retraining, and **Airflow triggering a Kubeflow Pipelines run that succeeded end to end** (2026-12-03; since 2026-12-04 the pipeline tunes each model family in its own parallel pod), and the BentoML serving path (Bento built, containerized and smoke-tested in Docker; tested automatically in CI).
-> **Partial, stated honestly:** training can read its features from the Feast offline store (`tune --data-source feast`, a manual run; the default pipeline reads the DVC Parquet file) and the API does not use the online store; the BentoML container is not deployed to AWS or Kubernetes; the optional Kaniko image build in Kubeflow has never run.
+> **Partial, stated honestly:** training can read its features from the Feast offline store (`tune --data-source feast`, a manual run; the default pipeline reads the DVC Parquet file) and the API does not use the online store; the BentoML container is not deployed to AWS or Kubernetes; the in-cluster Kaniko image build in Kubeflow works only after an administrator grants five Linux capabilities through the KFP API server (KFP 2.18 drops all of them by default; verified in run `30eb813b`, see docs/KUBEFLOW.md), and the image is saved as a tarball, not pushed to a registry.
 
 ---
 
@@ -135,7 +135,7 @@ Expected: `All checks passed!` and no failed tests (a few tests are skipped when
 ```
 Promotion rule: the candidate passed the quality gate, **and** F1 ≥ production + 0.005, **and** recall ≥ production − 0.02. Every decision is logged in MLflow. Promotion is a **manual** step, never automatic.
 
-**Current registry:** v1 Logistic Regression (recall 0.783, F1 0.613) · **v2 Random Forest @production** (recall 0.773, F1 0.629, ROC-AUC 0.839) · v6 @candidate, retrained by the Kubeflow run with parallel tuning pods on 2026-12-04 and rejected by `compare` (same metrics as production, so no F1 gain; v5 came from the 2026-12-03 run).
+**Current registry:** v1 Logistic Regression (recall 0.783, F1 0.613) · **v2 Random Forest @production** (recall 0.773, F1 0.629, ROC-AUC 0.839) · v9 @candidate, from the last Kubeflow run on 2026-12-04, rejected by `compare` (same metrics as production, so no F1 gain). v5–v9 were all registered by Kubeflow runs and none was promoted.
 
 To go back to a specific version, use `python -m src.models.promote rollback --to-version 2`.
 
