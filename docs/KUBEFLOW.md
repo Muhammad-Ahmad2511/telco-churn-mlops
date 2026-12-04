@@ -224,7 +224,7 @@ remote builder or a dedicated build namespace instead.
 
 ## Known gaps and unverified assumptions
 
-- One verified run, on a local kind cluster; not a continuously operated or production cluster.
+- Verified by individual runs on a local kind cluster (2026-12-03 and 2026-12-04, listed at the top of this page); not a continuously operated or production cluster.
 - The component image runs as root.
 - `promote compare` emits `Decision: PROMOTE` or `Decision: REJECT`. Only `REJECT` blocks packaging
   by default; if no decision is parsed, packaging is skipped unless `package_rejected` is true.
