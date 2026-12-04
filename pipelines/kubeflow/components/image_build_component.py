@@ -34,11 +34,12 @@ def build_image_with_kaniko(
 
     A registry push would need an in-cluster registry and node-level containerd changes.
 
-    Known limitation (KFP 2.18.3, run f4d4311d): KFP drops all Linux capabilities from
-    every task container and the SDK cannot add them back, while kaniko needs CHOWN,
-    SETUID and similar while unpacking the base image. The build therefore stops with
-    "chown /etc/gshadow: operation not permitted" unless the cluster's security policy
-    is relaxed for this task.
+    KFP 2.18.3 drops all Linux capabilities from every task container and the SDK
+    cannot add them back, while kaniko needs CHOWN, SETUID and similar while unpacking
+    the base image (run f4d4311d stopped with "chown /etc/gshadow: operation not
+    permitted"). The cluster administrator grants them through the API server's
+    COMPILED_PIPELINE_SPEC_PATCH (see docs/KUBEFLOW.md); with it, run 30eb813b built
+    the image.
     """
     return dsl.ContainerSpec(
         image=KANIKO_IMAGE,

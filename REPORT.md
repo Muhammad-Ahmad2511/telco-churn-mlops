@@ -29,7 +29,7 @@ data (DVC, DagsHub remote) ─► validate (Pandera) ─► preprocess ─► tu
                                                                       └─► registry @candidate ─► compare ─► @production
 Flask API (gunicorn, APP_ENV profiles) ─► Docker Compose + Prometheus/Grafana · kind (3 replicas) · AWS ECS
 Airflow (daily or manual): ingest ─► validate ─► drift check ─► retrain with DVC, or submit Kubeflow pipeline
-Kubeflow (kind): prepare ─► 3 parallel tuning pods ─► select & refit ─► gate ─► register ─► BentoML package ─► build context
+Kubeflow (kind): prepare ─► 3 parallel tuning pods ─► select & refit ─► gate ─► register ─► BentoML package ─► kaniko image build
 Feast: offline store (training export) · online store (SQLite) · same values offline and online
 ```
 
@@ -69,7 +69,7 @@ Feast: offline store (training export) · online store (SQLite) · same values o
   Parquet file (Feast needs pandas 2, the project uses pandas 3). The API does not query
   the online store.
 - Kubeflow runs on a local single-node kind cluster reached through a port-forward.
-- The in-cluster image build with kaniko starts but cannot finish: KFP 2.18 drops all Linux
-  capabilities from task containers, and kaniko needs some of them to unpack the base image.
-  The serving image is built outside the cluster (`bentoml containerize`, tested in CI).
+- The in-cluster image build with kaniko needs five Linux capabilities that KFP 2.18 drops
+  by default; they are granted through an API-server setting for the build run only (verified
+  in run `30eb813b`). The image is saved as a tarball, not pushed to a registry.
 - The AWS service is scaled to zero between demonstrations to control cost.
