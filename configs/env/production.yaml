@@ -1,0 +1,8 @@
+# Production profile (APP_ENV=production) - the default; set in docker/Dockerfile.api,
+# k8s/api-deployment.yaml and the AWS ECS task definition.
+# Serves only the approved model (`production` alias, moved by src.models.promote).
+# Environment variables MODEL_ALIAS / LOG_LEVEL still override these values.
+app_env: production
+model_alias: production
+log_level: INFO
+require_credentials: true    # refuse to start without MLflow tracking URI + credentials

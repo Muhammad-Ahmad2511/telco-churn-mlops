@@ -6,9 +6,12 @@
 #   Grafana    http://localhost:3000            (dashboard "Telco Churn API")
 #   docker compose -f docker/docker-compose.yml down        # stop (keeps data volumes)
 #
-# DEV configuration: the API reads DagsHub credentials from the git-ignored ../.env
-# and loads the `production` model from the MLflow registry. Production (AWS) passes
-# the same variables from AWS Secrets Manager instead. Ports bind to 127.0.0.1 only.
+# Runs the API with the PRODUCTION profile (APP_ENV=production, configs/env/production.yaml):
+# `production` model alias, INFO logs, refuses to start without MLflow credentials.
+# For the DEVELOPMENT profile (`candidate` model, DEBUG logs) add the override file:
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d --build
+# Locally the DagsHub credentials come from the git-ignored ../.env; AWS passes them from
+# Secrets Manager and kind from a Kubernetes Secret. Ports bind to 127.0.0.1 only.
 name: telco-churn
 
 services:
@@ -19,7 +22,7 @@ services:
     image: telco-churn-api:local
     env_file: ../.env
     environment:
-      MODEL_ALIAS: production
+      APP_ENV: production
     ports:
       - "127.0.0.1:5000:5000"
     mem_limit: 1g

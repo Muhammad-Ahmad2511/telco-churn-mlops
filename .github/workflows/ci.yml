@@ -213,6 +213,19 @@ jobs:
           grep -q 'predict instances=1 model_version=' api.log
           if grep -q 'Electronic check' api.log; then echo "::error::request body found in logs"; exit 1; fi
 
+      - name: Production config refuses to start without credentials
+        run: |
+          # APP_ENV=production (image default) must stop at startup, not serve without a model.
+          set +e
+          timeout 120 docker run --rm "$IMAGE" > nocreds.log 2>&1
+          code=$?
+          set -e
+          cat nocreds.log
+          if [ "$code" = "0" ] || [ "$code" = "124" ]; then
+            echo "::error::API started (or hung) without MLflow credentials (exit $code)"; exit 1
+          fi
+          grep -q 'APP_ENV=production needs these environment variables' nocreds.log
+
       - name: Container logs on failure
         if: failure()
         run: docker logs api || true

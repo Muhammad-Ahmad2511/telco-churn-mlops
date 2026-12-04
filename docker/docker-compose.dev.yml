@@ -1,0 +1,11 @@
+# docker/docker-compose.dev.yml - DEVELOPMENT override (spec 3.7: dev and prod config kept apart).
+#
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d --build
+#
+# Switches the API to configs/env/development.yaml: serves the `candidate` model (newest
+# gate-passed version, before promotion) with DEBUG logs. Everything else (Prometheus,
+# Grafana, ports on 127.0.0.1) is the same as the base file.
+services:
+  api:
+    environment:
+      APP_ENV: development
