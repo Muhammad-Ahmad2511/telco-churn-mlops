@@ -2,12 +2,12 @@
 """Load the approved model from the MLflow Model Registry.
 
 Smoke test (needs .env): python -m src.serving.model_loader
-Alias comes from env MODEL_ALIAS (default: production; set by src.models.promote).
+Alias comes from the APP_ENV profile in configs/env/ (production -> `production`,
+development -> `candidate`); env MODEL_ALIAS overrides it. See src/serving/settings.py.
 """
 from __future__ import annotations
 
 import logging
-import os
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -18,6 +18,8 @@ import mlflow.sklearn
 import yaml
 from dotenv import load_dotenv
 from mlflow import MlflowClient
+
+from src.serving.settings import load_settings
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +52,7 @@ def load_registered_model(cfg_path: str = "configs/model_params.yaml") -> ModelB
     load_dotenv()
     cfg = yaml.safe_load(Path(cfg_path).read_text(encoding="utf-8"))
     name = cfg["registry"]["model_name"]
-    alias = os.getenv("MODEL_ALIAS", "production")
+    alias = load_settings().model_alias
 
     mv = MlflowClient().get_model_version_by_alias(name, alias)
     model = None

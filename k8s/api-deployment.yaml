@@ -40,6 +40,8 @@ spec:
             - name: http
               containerPort: 5000
           env:
+            - name: APP_ENV
+              value: production
             - name: MODEL_ALIAS
               value: production
             - name: LOG_LEVEL

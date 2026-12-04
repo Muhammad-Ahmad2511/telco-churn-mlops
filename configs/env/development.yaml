@@ -1,0 +1,8 @@
+# Development profile (APP_ENV=development) - local work on a laptop.
+#   docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d --build
+# Serves the newest gate-passed model (`candidate`) so it can be tried before promotion.
+# Environment variables MODEL_ALIAS / LOG_LEVEL still override these values.
+app_env: development
+model_alias: candidate
+log_level: DEBUG
+require_credentials: false   # MLflow credentials may come from ../.env, not checked at startup

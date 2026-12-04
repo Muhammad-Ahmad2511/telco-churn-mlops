@@ -142,7 +142,8 @@ To go back to a specific version, use `python -m src.models.promote rollback --t
 ## 5. Run the API locally
 
 ```powershell
-.venv\Scripts\python -m src.serving.app      # http://127.0.0.1:5000
+.venv\Scripts\python -m src.serving.app      # http://127.0.0.1:5000 (production profile)
+$env:APP_ENV="development"; .venv\Scripts\python -m src.serving.app   # candidate model, DEBUG logs
 ```
 
 | Endpoint | Description |
@@ -177,6 +178,24 @@ docker compose -f docker/docker-compose.yml up -d --build
 | Grafana, dashboard "Telco Churn API" (user `admin`) | http://localhost:3000 |
 
 Alert demos: `--invalid 0.6` fires `TelcoHighValidationFailureRate`; `docker compose -f docker/docker-compose.yml stop api` fires `TelcoApiDown` after about 1 minute. Stop everything with `docker compose -f docker/docker-compose.yml down`.
+
+### Development vs production configuration
+
+`APP_ENV` selects a profile in [configs/env/](configs/env/), loaded by [src/serving/settings.py](src/serving/settings.py). An environment variable (`MODEL_ALIAS`, `LOG_LEVEL`) overrides the profile value.
+
+| | `development` | `production` (default) |
+|---|---|---|
+| Model alias served | `candidate` (newest gate-passed, not yet promoted) | `production` (approved by `src.models.promote`) |
+| Log level | DEBUG | INFO |
+| Missing MLflow credentials | allowed at startup | API refuses to start (gunicorn exits with code 3) |
+| Where credentials come from | git-ignored `.env` | Kubernetes Secret (kind), AWS Secrets Manager (ECS) |
+| Set in | `docker/docker-compose.dev.yml` | `docker/Dockerfile.api`, `docker/docker-compose.yml`, `k8s/api-deployment.yaml`, `deploy/aws/task-definition.json` |
+
+```powershell
+docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d --build   # dev stack
+Invoke-RestMethod http://127.0.0.1:5000/model-info    # shows "app_env" and "alias"
+```
+Profile files hold no secrets (a test checks their keys). CI also starts the production image without credentials and expects it to stop.
 
 ## 7. Kubernetes (kind)
 

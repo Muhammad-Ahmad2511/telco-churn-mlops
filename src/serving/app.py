@@ -8,37 +8,46 @@ Metrics:    GET /metrics (Prometheus text format, see src/serving/metrics.py)
 from __future__ import annotations
 
 import logging
-import os
 import time
 
+from dotenv import load_dotenv
 from flask import Flask, Response, g, jsonify, request
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from src.serving.metrics import create_metrics
 from src.serving.model_loader import ModelBundle, ModelStore
 from src.serving.schema import FEATURE_ORDER, to_dataframe, validate_payload
+from src.serving.settings import Settings, check_credentials, load_settings
 
 logger = logging.getLogger("telco_api")
 
 
-def configure_logging() -> None:
-    """Send INFO logs to stdout (-> docker logs / CloudWatch) unless already configured.
+def configure_logging(level: str = "INFO") -> None:
+    """Send logs to stdout (-> docker logs / CloudWatch) unless already configured.
 
+    Level comes from the APP_ENV profile (DEBUG in development, INFO in production).
     Only counts, model version and latency are logged, never request contents.
     """
     if not logging.getLogger().handlers:
         logging.basicConfig(
-            level=os.getenv("LOG_LEVEL", "INFO").upper(),
+            level=level,
             format="%(asctime)s %(levelname)s %(name)s %(message)s",
         )
 
 
-def create_app(store: ModelStore | None = None) -> Flask:
-    configure_logging()
+def create_app(store: ModelStore | None = None, settings: Settings | None = None) -> Flask:
+    load_dotenv()  # dev only: reads ../.env if present; never overrides real env vars
+    settings = settings or load_settings()
+    configure_logging(settings.log_level)
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024  # reject huge bodies
+    app.config["APP_ENV"] = settings.app_env
     if store is None:
-        # Production path: download the model in the background right away, so probes and
+        # Production: stop here (gunicorn exits) if MLflow credentials are missing.
+        check_credentials(settings)
+        logger.info("Starting API app_env=%s model_alias=%s", settings.app_env,
+                    settings.model_alias)
+        # Real path: download the model in the background right away, so probes and
         # /metrics stay responsive while it loads. (Tests inject their own store.)
         store = ModelStore()
         store.warm_up()
@@ -88,6 +97,7 @@ def create_app(store: ModelStore | None = None) -> Flask:
             model_name=bundle.name,
             model_version=bundle.version,
             alias=bundle.alias,
+            app_env=settings.app_env,
             run_id=bundle.run_id,
             git_commit=bundle.tags.get("git_commit"),
             dvc_data_md5=bundle.tags.get("dvc_data_md5"),
@@ -158,4 +168,5 @@ def create_app(store: ModelStore | None = None) -> Flask:
 
 
 if __name__ == "__main__":
+    # Flask's built-in server is for local development only; containers use gunicorn.
     create_app().run(host="127.0.0.1", port=5000)
