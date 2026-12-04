@@ -33,6 +33,12 @@ def build_image_with_kaniko(
     """Build the image without a Docker daemon. It is saved as a tarball, not pushed.
 
     A registry push would need an in-cluster registry and node-level containerd changes.
+
+    Known limitation (KFP 2.18.3, run f4d4311d): KFP drops all Linux capabilities from
+    every task container and the SDK cannot add them back, while kaniko needs CHOWN,
+    SETUID and similar while unpacking the base image. The build therefore stops with
+    "chown /etc/gshadow: operation not permitted" unless the cluster's security policy
+    is relaxed for this task.
     """
     return dsl.ContainerSpec(
         image=KANIKO_IMAGE,

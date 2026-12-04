@@ -8,7 +8,7 @@
 > decision `REJECT`, production unchanged) and `package_candidate` completed; the image build
 > was skipped by its condition. Airflow marked `trigger_kubeflow` and the DAG run successful.
 > An earlier run on the same day failed at `evaluate_gate` (fixed in PR #24), and Airflow
-> correctly marked `trigger_kubeflow` failed. The Kaniko image build has never been run.
+> correctly marked `trigger_kubeflow` failed. For the in-cluster image build see below.
 
 > **Step B across pods (2026-12-04):** KFP run `e067b4aa-7aed-41f6-b1ff-466f7be679c4`
 > (submitted with `submit_pipeline.py`, image built from commit `5406552`) finished `SUCCEEDED`
@@ -19,6 +19,24 @@
 > single-process tuning (Random Forest 300/16/5; test recall 0.7727, F1 0.6289, ROC AUC 0.8394),
 > the gate passed, version 6 was registered as `@candidate`, `compare` rejected it (no F1 gain)
 > and packaging was skipped by its condition. `@production` stayed on version 2.
+
+> **Packaging and in-cluster image build (2026-12-04):** three runs with
+> `package_rejected=true`, `build_image=true`. Run `d678478a` failed at `package_candidate`:
+> the component image allow-list did not include `src/serving/settings.py` (added for the
+> dev/prod configuration), fixed together with a test that checks every imported module is in
+> the image. Run `c757e9cd` packaged the Bento and built the context, then kaniko failed with
+> "unknown build context prefix": the KFP 2.18 launcher passed `dsl.ConcatPlaceholder`
+> unresolved; fixed by a plain `tar://{{...}}` string (test updated). Run `f4d4311d`
+> (`telco-churn-training-67x5p`): `package_candidate` and `bento_build_context` succeeded,
+> kaniko resolved the context, pulled `python:3.12-slim` and parsed the Bento Dockerfile, then
+> stopped with `chown /etc/gshadow: operation not permitted`. KFP 2.18 drops **all** Linux
+> capabilities from task containers (`securityContext.capabilities.drop: [ALL]`, enforced by
+> the backend; `kfp.kubernetes.set_security_context` cannot add capabilities), and kaniko needs
+> CHOWN/SETUID/SETGID/FOWNER while unpacking the base image. Building in the cluster would
+> require relaxing the platform security policy for that task, which was not done. The image
+> is built outside the cluster instead (`bentoml containerize` and the CI BentoML job).
+> These runs registered versions 7, 8 and 9 as `@candidate` (all rejected by `compare`);
+> `@production` stayed on version 2.
 
 ## Roles of the two tools
 
