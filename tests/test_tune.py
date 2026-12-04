@@ -121,3 +121,51 @@ def test_skops_trusted_types_cover_each_model(model_type):
     pipe = build_pipeline(X_train, model_type, {}, 42).fit(X_train, y_train)
     needed = set(skops_io.get_untrusted_types(data=skops_io.dumps(pipe)))
     assert needed <= set(SKOPS_TRUSTED_TYPES[model_type])
+
+
+# ---------------------------------------------------- parallel tuning (Kubeflow pods)
+GRID = [("logistic_regression", {"C": 0.1}), ("logistic_regression", {"C": 1.0}),
+        ("random_forest", {"max_depth": 8})]
+
+
+def _r(model_type, params, f1=0.6):
+    return {"model_type": model_type, "params": params, "val_metrics": {"recall": 0.7, "f1": f1}}
+
+
+def test_order_results_restores_config_order():
+    from src.models.tune import order_results
+
+    shuffled = [_r("random_forest", {"max_depth": 8}), _r("logistic_regression", {"C": 1.0}),
+                _r("logistic_regression", {"C": 0.1})]
+    ordered = order_results(GRID, shuffled)
+    assert [(r["model_type"], r["params"]) for r in ordered] == GRID
+
+
+@pytest.mark.parametrize("results, message", [
+    ([_r("logistic_regression", {"C": 0.1}), _r("logistic_regression", {"C": 1.0})], "missing"),
+    ([_r(m, p) for m, p in GRID] + [_r("random_forest", {"max_depth": 99})], "unknown"),
+    ([_r(m, p) for m, p in GRID] + [_r("logistic_regression", {"C": 0.1})], "duplicate"),
+])
+def test_order_results_rejects_incomplete_or_unexpected_results(results, message):
+    from src.models.tune import order_results
+
+    with pytest.raises(ValueError, match=message):
+        order_results(GRID, results)
+
+
+def test_parallel_and_single_process_pick_the_same_winner_on_ties():
+    """Ties break by config order in both modes, because pod results are re-ordered first."""
+    from src.models.tune import order_results, select_best
+
+    tied = [_r(m, p, f1=0.6) for m, p in GRID]
+    assert select_best(order_results(GRID, list(reversed(tied))), 0.5) == select_best(tied, 0.5)
+
+
+def test_tune_family_rejects_an_unknown_family(monkeypatch):
+    from src.models import tune as tune_module
+
+    monkeypatch.setattr(tune_module, "_load_inputs",
+                        lambda *a: ({"random_state": 1}, {"tuning": {"candidates": {"a": {}}}},
+                                    None, {}))
+    with pytest.raises(ValueError, match="not in the config"):
+        tune_module.tune_family("svm")

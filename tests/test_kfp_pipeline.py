@@ -27,13 +27,17 @@ def _script(module, name):
 
 SCRIPTS = {
     "exec-prepare-data": _script("prepare_component", "PREPARE_SCRIPT"),
-    "exec-tune-model": _script("train_component", "TRAIN_SCRIPT"),
+    "exec-tune-model-family": _script("train_component", "TUNE_FAMILY_SCRIPT"),
+    "exec-tune-model-family-2": _script("train_component", "TUNE_FAMILY_SCRIPT"),
+    "exec-tune-model-family-3": _script("train_component", "TUNE_FAMILY_SCRIPT"),
+    "exec-select-and-refit": _script("train_component", "SELECT_SCRIPT"),
     "exec-evaluate-gate": _script("evaluate_component", "EVALUATE_SCRIPT"),
     "exec-register-candidate": _script("register_component", "REGISTER_SCRIPT"),
     "exec-package-candidate": _script("package_component", "PACKAGE_SCRIPT"),
     "exec-bento-build-context": _script("image_build_component", "CONTEXT_SCRIPT"),
 }
 PROJECT_IMAGE_EXECUTORS = set(SCRIPTS)
+FAMILY_TASKS = ("tune-model-family", "tune-model-family-2", "tune-model-family-3")
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +71,9 @@ def _producer(task, kind, name):
 # ------------------------------------------------------------------- the graph
 def test_all_components_and_the_three_conditions_exist(compiled):
     assert set(compiled["pipeline"]["components"]) == {
-        "comp-prepare-data", "comp-tune-model", "comp-evaluate-gate", "comp-register-candidate",
+        "comp-prepare-data", "comp-tune-model-family", "comp-tune-model-family-2",
+        "comp-tune-model-family-3", "comp-select-and-refit", "comp-evaluate-gate",
+        "comp-register-candidate",
         "comp-package-candidate", "comp-bento-build-context", "comp-build-image-with-kaniko",
         "comp-condition-1", "comp-condition-2", "comp-condition-3",
     }
@@ -76,8 +82,10 @@ def test_all_components_and_the_three_conditions_exist(compiled):
 def test_step_order_matches_the_specification(compiled):
     root = compiled["pipeline"]["root"]["dag"]["tasks"]
     assert root["prepare-data"].get("dependentTasks", []) == []
-    assert root["tune-model"]["dependentTasks"] == ["prepare-data"]
-    assert root["evaluate-gate"]["dependentTasks"] == ["tune-model"]
+    for name in FAMILY_TASKS:  # only on prepare-data, so the three pods run in parallel
+        assert root[name]["dependentTasks"] == ["prepare-data"], name
+    assert root["select-and-refit"]["dependentTasks"] == ["prepare-data", *FAMILY_TASKS]
+    assert root["evaluate-gate"]["dependentTasks"] == ["select-and-refit"]
     assert "evaluate-gate" in root["condition-1"]["dependentTasks"]
     inner_one = _dag(compiled, "comp-condition-1")
     inner_two = _dag(compiled, "comp-condition-2")
@@ -99,15 +107,38 @@ def test_each_stage_only_runs_when_its_condition_holds(compiled):
 
 
 def test_the_gate_is_not_enforced_by_crashing_the_training_step():
-    assert "--enforce-gate" not in SCRIPTS["exec-tune-model"]
+    for name in ("exec-tune-model-family", "exec-select-and-refit"):
+        assert "--enforce-gate" not in SCRIPTS[name]
+
+
+def test_one_tuning_pod_per_configured_model_family(compiled):
+    train = importlib.import_module(f"{COMPONENTS}.train_component")
+    config = yaml.safe_load((ROOT / "configs" / "model_params.yaml").read_text(encoding="utf-8"))
+    assert list(train.MODEL_FAMILIES) == list(config["tuning"]["candidates"])
+    root = compiled["pipeline"]["root"]["dag"]["tasks"]
+    families = [root[t]["inputs"]["parameters"]["model_type"]["runtimeValue"]["constant"]
+                for t in FAMILY_TASKS]
+    assert families == list(train.MODEL_FAMILIES)
+    assert [root[t]["taskInfo"]["name"] for t in FAMILY_TASKS] == [
+        "tune-" + f.replace("_", "-") for f in train.MODEL_FAMILIES]
+
+
+def test_the_selection_step_gets_every_family_result(compiled):
+    select = compiled["pipeline"]["root"]["dag"]["tasks"]["select-and-refit"]
+    train = importlib.import_module(f"{COMPONENTS}.train_component")
+    producers = {name: _producer(select, "artifacts", name) for name in train.MODEL_FAMILIES}
+    assert producers == dict(zip(train.MODEL_FAMILIES, FAMILY_TASKS, strict=True))
+    assert "--candidate-results" in SCRIPTS["exec-select-and-refit"]
+    assert "steps tune-family" in SCRIPTS["exec-tune-model-family"]
 
 
 def test_component_outputs_feed_later_stages(compiled):
     tasks = _all_tasks(compiled)
-    assert _producer(tasks["tune-model"], "artifacts", "processed_data") == "prepare-data"
-    assert _producer(tasks["tune-model"], "artifacts", "split_summary") == "prepare-data"
-    assert _producer(tasks["evaluate-gate"], "artifacts", "metrics") == "tune-model"
-    assert _producer(tasks["evaluate-gate"], "parameters", "mlflow_run_id") == "tune-model"
+    for name in (*FAMILY_TASKS, "select-and-refit"):
+        assert _producer(tasks[name], "artifacts", "processed_data") == "prepare-data"
+        assert _producer(tasks[name], "artifacts", "split_summary") == "prepare-data"
+    assert _producer(tasks["evaluate-gate"], "artifacts", "metrics") == "select-and-refit"
+    assert _producer(tasks["evaluate-gate"], "parameters", "mlflow_run_id") == "select-and-refit"
     # Across a condition boundary a value travels as a channel: package-candidate reads the
     # channel, and the enclosing condition task fills it from register-candidate.
     channel = "pipelinechannel--register-candidate-candidate_version"
@@ -121,7 +152,7 @@ def test_component_outputs_feed_later_stages(compiled):
     condition_one = compiled["pipeline"]["root"]["dag"]["tasks"]["condition-1"]
     names = condition_one["inputs"]["parameters"]
     producers = {_producer(condition_one, "parameters", n) for n in names}
-    assert {"tune-model", "evaluate-gate"} <= producers
+    assert {"select-and-refit", "evaluate-gate"} <= producers
 
 
 def test_runtime_parameters(compiled):
@@ -177,8 +208,9 @@ def test_cached_results_are_not_reused(compiled):
 def test_resource_limits_are_set_everywhere(compiled):
     limits = {n: s["container"]["resources"]
               for n, s in compiled["pipeline"]["deploymentSpec"]["executors"].items()}
-    assert limits["exec-tune-model"]["resourceMemoryLimit"] == "3G"
-    assert limits["exec-tune-model"]["resourceCpuLimit"] == "4"
+    assert limits["exec-select-and-refit"]["resourceMemoryLimit"] == "2G"
+    family_memory = [limits[f"exec-{t}"]["resourceMemoryLimit"] for t in FAMILY_TASKS]
+    assert family_memory == ["1G", "2G", "1536M"]  # LR, RF, HGB; ~4.5 GB when run together
     assert limits["exec-build-image-with-kaniko"]["resourceMemoryLimit"] == "3G"
     assert all("resourceMemoryLimit" in r for r in limits.values())
 
@@ -205,8 +237,9 @@ def test_the_data_identity_check_runs_before_anything_reads_the_data():
 
 
 def test_training_verifies_the_split_before_tuning():
-    script = SCRIPTS["exec-tune-model"]
-    assert script.index("check-splits") < script.index("steps tune")
+    for name in ("exec-tune-model-family", "exec-select-and-refit"):
+        script = SCRIPTS[name]
+        assert script.index("check-splits") < script.index("steps tune"), name
 
 
 def test_registration_goes_through_the_checked_step_and_never_promotes():

@@ -10,6 +10,9 @@ Run from the repo root (normally via `dvc repro`, stage `tune`):
     python -m src.models.tune
     python -m src.models.tune --enforce-gate   # exit code 1 if the gate fails
     python -m src.models.tune --data-source feast   # features from the Feast offline store
+
+Kubeflow runs the candidate scoring in parallel pods, one per model family
+(tune_family), and then the selection/refit step here with candidate_results.
 Then register the winner with:  python -m src.models.register
 """
 from __future__ import annotations
@@ -113,6 +116,56 @@ def select_best(results: list[dict], min_recall: float, metric: str = "f1") -> d
     return max(results, key=lambda r: r["val_metrics"]["recall"])
 
 
+def candidate_key(model_type: str, params: dict) -> str:
+    """Stable identity of a candidate, used to check that every candidate has one result."""
+    return json.dumps({"model_type": model_type, "params": params}, sort_keys=True)
+
+
+def score_candidates(grid: list[tuple[str, dict]], X_train, y_train, X_val, y_val,
+                     random_state: int, tags: dict, nested: bool = True) -> list[dict]:
+    """Train each candidate on train, score on validation; one MLflow run per candidate."""
+    results = []
+    for model_type, params in grid:
+        with mlflow.start_run(run_name=model_type, nested=nested):
+            mlflow.set_tags({**tags, "run_type": "candidate", "model_family": model_type})
+            mlflow.log_params({"model_type": model_type, **params})
+            pipe = build_pipeline(X_train, model_type, params, random_state)
+            start = time.perf_counter()
+            pipe.fit(X_train, y_train)
+            seconds = time.perf_counter() - start
+            val_metrics = compute_metrics(
+                y_val, pipe.predict(X_val), pipe.predict_proba(X_val)[:, 1]
+            )
+            mlflow.log_metrics({f"val_{k}": v for k, v in val_metrics.items()})
+            mlflow.log_metric("train_seconds", seconds)
+        results.append({"model_type": model_type, "params": params, "val_metrics": val_metrics})
+        logger.info(
+            "%-24s %-55s val_recall=%.3f val_f1=%.3f",
+            model_type, params, val_metrics["recall"], val_metrics["f1"],
+        )
+    return results
+
+
+def order_results(grid: list[tuple[str, dict]], results: list[dict]) -> list[dict]:
+    """Results from parallel pods, put back in config order (so ties break as in one process).
+
+    Every configured candidate must have exactly one result, and no unknown ones.
+    """
+    by_key: dict[str, dict] = {}
+    for result in results:
+        key = candidate_key(result["model_type"], result["params"])
+        if key in by_key:
+            raise ValueError(f"duplicate result for candidate {key}")
+        by_key[key] = result
+    expected = [candidate_key(m, p) for m, p in grid]
+    missing = [k for k in expected if k not in by_key]
+    extra = sorted(set(by_key) - set(expected))
+    if missing or extra:
+        raise ValueError(f"candidate results do not match the config: missing {missing}, "
+                         f"unknown {extra}")
+    return [by_key[k] for k in expected]
+
+
 def _log_plots(y_true, y_pred, y_proba) -> None:
     for name, draw in (
         ("confusion_matrix.png", lambda ax: ConfusionMatrixDisplay.from_predictions(y_true, y_pred, ax=ax)),
@@ -142,18 +195,11 @@ def write_reports(report_dir: str, run_id: str, best: dict, metrics: dict, passe
     comparison.to_csv(out / "model_comparison.csv", index=False)
 
 
-def tune(
-    model_cfg_path: str = "configs/model_params.yaml",
-    pipeline_cfg_path: str = "configs/pipeline_config.yaml",
-    report_dir: str = "reports",
-    data_source: str = "dvc",
-) -> tuple[dict, dict[str, float], bool]:
+def _load_inputs(model_cfg_path: str, pipeline_cfg_path: str, data_source: str):
+    """Configs, the train/val/test split and the lineage tags shared by every run."""
     load_dotenv()
     data_cfg = load_config(pipeline_cfg_path)
     cfg = yaml.safe_load(Path(model_cfg_path).read_text(encoding="utf-8"))
-    tuning = cfg["tuning"]
-    thresholds = cfg["thresholds"]
-    rs = data_cfg["random_state"]
 
     # Raw data was validated by the DVC `validate` stage; preprocess wrote the Parquet file.
     # "feast": the same rows, with features read from the Feast offline store instead.
@@ -170,7 +216,6 @@ def tune(
             )
     else:
         raise ValueError(f"data_source must be 'dvc' or 'feast', got {data_source!r}")
-    X_train, X_val, X_test, y_train, y_val, y_test = split_train_val_test(clean, data_cfg)
 
     commit, dirty = git_info()
     lineage = {
@@ -183,9 +228,52 @@ def tune(
     }
     mlflow.set_experiment(cfg["mlflow"]["experiment_name"])
     logger.info("MLflow tracking URI: %s", mlflow.get_tracking_uri())
+    splits = split_train_val_test(clean, data_cfg)
+    return data_cfg, cfg, splits, lineage
+
+
+def tune_family(
+    model_type: str,
+    model_cfg_path: str = "configs/model_params.yaml",
+    pipeline_cfg_path: str = "configs/pipeline_config.yaml",
+    data_source: str = "dvc",
+) -> list[dict]:
+    """Score only the candidates of one model family (one Kubeflow pod per family).
+
+    Each candidate gets its own top-level MLflow run tagged tuning_mode=parallel_pods;
+    the selection step (tune with candidate_results) picks the winner from all families.
+    """
+    data_cfg, cfg, splits, lineage = _load_inputs(model_cfg_path, pipeline_cfg_path, data_source)
+    candidates = cfg["tuning"]["candidates"]
+    if model_type not in candidates:
+        raise ValueError(f"model family '{model_type}' is not in the config: {sorted(candidates)}")
+    X_train, X_val, _, y_train, y_val, _ = splits
+    grid = candidate_grid({model_type: candidates[model_type]})
+    return score_candidates(grid, X_train, y_train, X_val, y_val, data_cfg["random_state"],
+                            {**lineage, "tuning_mode": "parallel_pods"}, nested=False)
+
+
+def tune(
+    model_cfg_path: str = "configs/model_params.yaml",
+    pipeline_cfg_path: str = "configs/pipeline_config.yaml",
+    report_dir: str = "reports",
+    data_source: str = "dvc",
+    candidate_results: list[dict] | None = None,
+) -> tuple[dict, dict[str, float], bool]:
+    """Score every candidate (or take candidate_results from parallel pods), pick the winner,
+    refit it on train + validation, score it once on test and apply the quality gate."""
+    data_cfg, cfg, splits, lineage = _load_inputs(model_cfg_path, pipeline_cfg_path, data_source)
+    tuning = cfg["tuning"]
+    thresholds = cfg["thresholds"]
+    rs = data_cfg["random_state"]
+    X_train, X_val, X_test, y_train, y_val, y_test = splits
+    grid = candidate_grid(tuning["candidates"])
+    mode = "single_process" if candidate_results is None else "parallel_pods"
+    # Check the pods' results before any MLflow run is started.
+    pod_results = None if candidate_results is None else order_results(grid, candidate_results)
 
     with mlflow.start_run(run_name="tuning") as parent:
-        mlflow.set_tags({**lineage, "run_type": "tuning"})
+        mlflow.set_tags({**lineage, "run_type": "tuning", "tuning_mode": mode})
         mlflow.log_params(
             {
                 "selection_metric": tuning["selection_metric"],
@@ -198,26 +286,13 @@ def tune(
             }
         )
 
-        # 1. Train each candidate on train, score on validation.
-        results = []
-        for model_type, params in candidate_grid(tuning["candidates"]):
-            with mlflow.start_run(run_name=model_type, nested=True):
-                mlflow.set_tags({**lineage, "run_type": "candidate"})
-                mlflow.log_params({"model_type": model_type, **params})
-                pipe = build_pipeline(X_train, model_type, params, rs)
-                start = time.perf_counter()
-                pipe.fit(X_train, y_train)
-                seconds = time.perf_counter() - start
-                val_metrics = compute_metrics(
-                    y_val, pipe.predict(X_val), pipe.predict_proba(X_val)[:, 1]
-                )
-                mlflow.log_metrics({f"val_{k}": v for k, v in val_metrics.items()})
-                mlflow.log_metric("train_seconds", seconds)
-            results.append({"model_type": model_type, "params": params, "val_metrics": val_metrics})
-            logger.info(
-                "%-24s %-55s val_recall=%.3f val_f1=%.3f",
-                model_type, params, val_metrics["recall"], val_metrics["f1"],
-            )
+        # 1. Train each candidate on train, score on validation (here, or in parallel pods).
+        if candidate_results is None:
+            results = score_candidates(grid, X_train, y_train, X_val, y_val, rs,
+                                       {**lineage, "tuning_mode": mode}, nested=True)
+        else:
+            results = pod_results
+            mlflow.log_param("candidate_runs", "parallel pods, one per model family")
 
         comparison = pd.DataFrame(
             [

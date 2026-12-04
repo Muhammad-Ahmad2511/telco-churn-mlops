@@ -1,6 +1,7 @@
 """Kubeflow Pipelines v2 definition for the telco-churn training workflow (spec 3.4, 3.11).
 
-    prepare_data -> tune_model -> evaluate_gate --[gate passed]--> register_candidate
+    prepare_data -> tune_model_family x3 (parallel pods: LR, RF, HGB) -> select_and_refit
+        -> evaluate_gate --[gate passed]--> register_candidate
         --[candidate eligible, or package_rejected]--> package_candidate
         --[build_image]--> bento_build_context -> build_image_with_kaniko
 
@@ -25,10 +26,20 @@ from pipelines.kubeflow.components.image_build_component import (
 from pipelines.kubeflow.components.package_component import package_candidate
 from pipelines.kubeflow.components.prepare_component import prepare_data
 from pipelines.kubeflow.components.register_component import register_candidate
-from pipelines.kubeflow.components.train_component import tune_model
+from pipelines.kubeflow.components.train_component import (
+    MODEL_FAMILIES,
+    select_and_refit,
+    tune_model_family,
+)
 
 PIPELINE_NAME = "telco-churn-training"
 DEFAULT_OUTPUT = Path("pipelines/kubeflow/compiled_pipeline.yaml")
+# (memory, cpu) per tuning pod; small enough for the three to run together on a laptop kind node.
+FAMILY_RESOURCES = {
+    "logistic_regression": ("1G", "1"),
+    "random_forest": ("2G", "2"),
+    "hist_gradient_boosting": ("1536M", "2"),
+}
 
 
 def _configure(
@@ -64,13 +75,28 @@ def telco_churn_pipeline(
 ):
     prepare = _configure(prepare_data(expected_data_md5=expected_data_md5), "1G", "1")
 
+    # Step B: one pod per model family, all three run in parallel.
+    families = {}
+    for family in MODEL_FAMILIES:
+        task = _configure(
+            tune_model_family(
+                processed_data=prepare.outputs["processed_data"],
+                split_summary=prepare.outputs["split_summary"],
+                model_type=family,
+            ),
+            *FAMILY_RESOURCES[family],
+        )
+        task.set_display_name(f"tune-{family.replace('_', '-')}")
+        families[family] = task.outputs["results"]
+
     tune = _configure(
-        tune_model(
+        select_and_refit(
             processed_data=prepare.outputs["processed_data"],
             split_summary=prepare.outputs["split_summary"],
+            **families,
         ),
-        "3G",
-        "4",
+        "2G",
+        "2",
     )
 
     evaluate = _configure(
