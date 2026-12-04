@@ -256,7 +256,9 @@ def test_kaniko_builds_without_pushing_from_the_bento_dockerfile(compiled):
     assert "--no-push" in args and "--tar-path" in args
     assert args[args.index("--dockerfile") + 1] == "env/docker/Dockerfile"
     context = args[args.index("--context") + 1]
-    assert "tar://" in context and "inputs.artifacts['context'].path" in context
+    # Regression (KFP run c757e9cd): a {"Concat": [...]} placeholder reached kaniko unresolved.
+    # A plain string with the placeholder inside is substituted by the launcher.
+    assert context == "tar://{{$.inputs.artifacts['context'].path}}"
     assert "--destination" in args
 
 

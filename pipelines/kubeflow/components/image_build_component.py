@@ -39,7 +39,9 @@ def build_image_with_kaniko(
         command=["/kaniko/executor"],
         args=[
             "--context",
-            dsl.ConcatPlaceholder(["tar://", context.path]),
+            # A plain string with the placeholder inside: the KFP 2.18 launcher passed a
+            # dsl.ConcatPlaceholder to kaniko unresolved ({"Concat": [...]}; KFP run c757e9cd).
+            f"tar://{context.path}",
             "--dockerfile",
             "env/docker/Dockerfile",
             "--no-push",
