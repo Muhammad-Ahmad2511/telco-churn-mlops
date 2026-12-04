@@ -6,19 +6,22 @@ serve them from an **offline** store (historical features for training) and an
 
 ## Status and limitations
 
-Feast is currently a **standalone, tested demonstration**. It is not yet part of
-the training or serving path:
-
 - **Working and tested:** feature definitions, offline (training-style) retrieval
   with point-in-time correctness, materialization to the online store, online
   retrieval, offline/online skew tests, and data-quality checks.
-- **Not integrated yet:** `src/models/tune.py` still reads
-  `data/processed/telco_clean.parquet` directly, and the API (`/predict`) takes the
-  full feature set in the request instead of looking customers up in the online
-  store. Routing training and serving through Feast is open work.
+- **Training from the offline store:** `feature_store/export_training.py` loads
+  the historical features for every customer from the Feast offline store
+  (`get_historical_features`, feature service `churn_features`) and writes
+  `data/processed/feast_training.parquet` with the label. `python -m src.models.tune
+  --data-source feast` trains from it. See [Training from Feast](#training-from-feast).
+- **Serving is batch-style, not online:** the API (`/predict`) receives the full
+  feature set in the request (the caller, e.g. a CRM, already has the customer
+  record), so it does not look customers up in the online store. Online retrieval
+  is demonstrated by `materialize.py` and tested, but not wired into `/predict`.
 - **Manual step:** the feature table is built by running
   `python -m feature_store.build_features`; it is not part of `dvc.yaml` or the
-  Airflow DAG.
+  Airflow DAG. The default `dvc repro` / Airflow / Kubeflow training still reads
+  the processed Parquet file; the Feast path is a separate, manually started run.
 - Feast 0.68.0 needs pandas 2.x, so using it inside the API image or the main
   training environment would need a dependency decision first.
 
@@ -32,6 +35,7 @@ the training or serving path:
 | `feature_repo/features.py` | Feature catalogue and quality thresholds (plain Python, no Feast import) |
 | `feature_repo/feature_views.py` | File source, two feature views, feature service `churn_features` |
 | `materialize.py` | Offline to online materialization, plus training and online retrieval helpers |
+| `export_training.py` | Exports the training set (features from the offline store + label) for `tune.py --data-source feast` |
 | `../tests/test_features.py`, `../tests/test_feature_store.py` | Feature-quality tests and Feast retrieval/skew tests |
 
 ## Features
@@ -67,6 +71,31 @@ The two environments share only a Parquet file, which any pandas version can rea
 
 In the main environment and in CI, `tests/test_features.py` runs and
 `tests/test_feature_store.py` is skipped because Feast is not installed there.
+
+## Training from Feast
+
+```powershell
+python -m feature_store.build_features                                  # main .venv
+cd feature_store\feature_repo; ..\..\.venv-feast\Scripts\feast.exe apply; cd ..\..
+.venv-feast\Scripts\python -m feature_store.export_training             # Feast offline store -> Parquet
+$env:PYTHONIOENCODING="utf-8"; python -m src.models.tune --data-source feast --report-dir reports\feast
+```
+
+- The entity frame is `customerID` + `Churn` (label) + `event_timestamp` = now, so the
+  point-in-time join returns the newest snapshot for each customer. If any customer gets
+  missing or stale features, the export stops with an error instead of writing a file.
+- Rows keep the order of `telco_clean.parquet` and the columns its order (without
+  `gender`, which Feast never serves), so `tune.py` makes the same train/validation/test
+  split as the DVC path. `tune.py` also checks that the columns match exactly.
+- The MLflow runs are tagged `data_source=feast` and `data_path=data/processed/feast_training.parquet`
+  (plus `feature_repo_commit` and `feast_version`, as for every run).
+- **Result (2026-12-04, 7,043 rows):** the Feast export is value-for-value identical to the
+  processed data, and training from it selected the same model with the same test metrics as
+  the DVC path: Random Forest (300 trees, depth 16, leaf 5), recall 0.7727, F1 0.6289,
+  ROC AUC 0.8394, quality gate passed (MLflow run `188a5ed60d264c6eaeed36b6d2a7a554`).
+  Identical results show there is no skew between the Feast features and the training data.
+- Use `--report-dir` so the Feast run does not overwrite the DVC-tracked `reports/metrics.json`.
+  The Feast run does not register a model; `src.models.register` still uses the DVC run.
 
 ## Stores
 

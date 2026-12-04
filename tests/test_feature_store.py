@@ -143,3 +143,36 @@ def test_stale_features_are_not_materialized(tmp_path, repo):
     mat.materialize_features(store, old_window_end - timedelta(days=5), old_window_end)
     ids = repo[1]["customerID"].head(3).tolist()
     assert mat.get_online_features(store, ids)["tenure"].isna().all()
+
+
+# --- Training export (feature_store/export_training.py) ---------------------------------
+
+def _processed_for(source: pd.DataFrame) -> pd.DataFrame:
+    """Processed-style frame (with gender and label) for the customers in the source table."""
+    processed = make_processed(len(source))
+    processed["customerID"] = source["customerID"].to_numpy()
+    for column in FEATURES:
+        processed[column] = source[column].to_numpy()
+    return processed.sample(frac=1, random_state=1).reset_index(drop=True)  # not key-sorted
+
+
+def test_export_training_set_keeps_order_labels_and_values(repo, store):
+    export = importlib.import_module("feature_store.export_training")
+    _, source = repo
+    processed = _processed_for(source)
+    training = export.export_training_set(store, processed, datetime.now(UTC))
+
+    assert list(training.columns) == [c for c in processed.columns if c != "gender"]
+    assert training["customerID"].tolist() == processed["customerID"].tolist()
+    assert training["Churn"].tolist() == processed["Churn"].tolist()
+    for column in FEATURES:
+        assert training[column].tolist() == processed[column].tolist(), column
+
+
+def test_export_training_set_refuses_stale_features(repo, store):
+    """Asking for a time before the snapshot gives no features -> export must fail."""
+    export = importlib.import_module("feature_store.export_training")
+    _, source = repo
+    with pytest.raises(ValueError, match="missing or stale"):
+        export.export_training_set(store, _processed_for(source),
+                                   datetime.now(UTC) - timedelta(days=10))

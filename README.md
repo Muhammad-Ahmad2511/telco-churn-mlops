@@ -5,7 +5,7 @@ End-to-end MLOps system for **telecom customer churn prediction**. Given a custo
 The focus of the project is the **MLOps lifecycle around the model**, more than model accuracy: versioned data, tracked experiments, automated quality gates, containerised serving, cloud deployment, orchestration, monitoring, and controlled promotion and rollback.
 
 > **Status (2026-12-04):** working and demonstrated: DVC pipeline, MLflow tracking and registry, promotion and rollback, CI/CD with gates, Flask API in Docker, Prometheus and Grafana with alerts, AWS ECS Fargate deployment (now scaled to 0 between demos), Kubernetes on kind, drift detection (custom KS/chi-square), Airflow DAG with drift-triggered retraining, and **Airflow triggering a Kubeflow Pipelines run that succeeded end to end** (2026-12-03), and the BentoML serving path (Bento built, containerized and smoke-tested in Docker; tested automatically in CI).
-> **Partial, stated honestly:** Feast works standalone but is not used by training or the API; the BentoML container is not deployed to AWS or Kubernetes; the optional Kaniko image build in Kubeflow has never run.
+> **Partial, stated honestly:** training can read its features from the Feast offline store (`tune --data-source feast`, a manual run; the default pipeline reads the DVC Parquet file) and the API does not use the online store; the BentoML container is not deployed to AWS or Kubernetes; the optional Kaniko image build in Kubeflow has never run.
 
 ---
 
