@@ -13,6 +13,7 @@ into a container image, and served with the same request validation as the Flask
 | `bentofile.yaml` | Build definition: service, included files, pinned Python packages, model reference |
 | `src/serving/bentoml_smoke_test.py` | Repeatable smoke test for a local server or a container |
 | `tests/test_bentoml_service.py` | Integration tests that start a real `bentoml serve` process |
+| `tests/test_bento_container.py` | Docker test: `bentoml containerize`, `docker run`, smoke test against the container |
 | `requirements-bento.txt` | `requirements-api.txt` plus `bentoml==1.4.40` |
 
 ## How the model is fetched and how the approved version is selected
@@ -76,8 +77,22 @@ Differences from the Flask API:
 model with the project's 18 input columns, starts `bentoml serve`, and calls it over HTTP:
 health, model info and lineage, single and batch prediction, invalid values (422),
 missing and unknown fields, instance limits, malformed requests (400, never 500), wrong
-method, and the smoke-test script itself. The file is skipped when `bentoml` is not
-installed (for example in CI, which installs only `requirements.txt`).
+method, and the smoke-test script itself.
+
+`tests/test_bento_container.py` builds the same stand-in Bento, runs `bentoml
+containerize`, starts the image with `docker run` and runs the smoke test against the
+container, checks `/model-info`, a 400 for a body without `instances`, and that request
+values do not appear in the container logs. It is skipped when no Docker daemon is
+reachable.
+
+The BentoML test files are skipped when `bentoml` is not installed, which is the case in
+the main `Lint and test` CI job (it installs only `requirements.txt`). The separate
+**`BentoML tests`** CI job installs `requirements-bento.txt`, runs all three files, and
+fails if any test is skipped. The `Docker build, scan and smoke test` job waits for it.
+
+The real `production` model (v2) was also packaged, containerized and run manually with
+`docker run --rm -p 127.0.0.1:3000:3000 telco-churn-bento:local` on 2026-11-28; the smoke
+test passed against it and the OpenAPI page was served.
 
 ## Promotion through CI/CD (design, not yet implemented)
 
@@ -90,8 +105,10 @@ failed smoke test blocks the push, the same way failed checks block the Flask im
 
 ## Limitations
 
-- `bentoml containerize` and the Docker run were not part of the automated tests; verify
-  them with the commands above on the Docker host.
+- Automated tests use a stand-in model (no registry credentials in CI); the real
+  `production` model was containerized and smoke-tested manually (2026-11-28).
+- Serving does not call Feast (neither does the Flask API); the 18 raw input fields are
+  sent in the request and the preprocessing is inside the packaged scikit-learn pipeline.
 - The Bento container is not deployed to AWS or Kubernetes in this project.
 - Request validation is shared with the Flask API, but the two services are separate
   processes and are not load-tested against each other.
