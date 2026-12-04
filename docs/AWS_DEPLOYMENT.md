@@ -1,7 +1,11 @@
 # AWS deployment (ECS Fargate)
 
-> **Status: written but not yet run against AWS (untested).** Update this note and replace the
-> "Expected" lines with real output once each step has been run.
+> **Status: run and verified.** The one-time setup and the first deployment were done on
+> 2026-11-23 (Deploy run #16). The final deployment was Deploy run #36 on 2026-12-04, after
+> PR #31: the task became HEALTHY in 3 min 47 s, `/model-info` reported version 2 with alias
+> `production` and `app_env` `production`, and `/predict` returned churn 1 with probability
+> 0.5728. The service was then scaled back to 0 (see "Cost control and cleanup"). The
+> "Expected" lines below describe what a successful run prints.
 
 This covers spec §3.9: deploying the Flask API container to AWS with ECR, ECS Fargate, Secrets Manager, CloudWatch and IAM, deployed by GitHub Actions.
 
