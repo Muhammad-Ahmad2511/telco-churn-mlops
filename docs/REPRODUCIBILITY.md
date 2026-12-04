@@ -162,7 +162,7 @@ The data itself never conflicts in Git, because only the pointer is in Git. **Th
 ### How we avoid conflicts
 
 - Only one branch at a time changes a given dataset. Data changes go in their own PR (`data:` commit prefix).
-- Branch protection on `main` requires a PR and green CI (`Lint and test`, `Security scan`, `Docker build, scan and smoke test`). CI runs `dvc pull`, so a pointer to data that was never pushed fails the build.
+- Branch protection on `main` requires a PR and green CI (`Lint and test`, `Security scan`, `Docker build, scan and smoke test`; the Docker job also waits for the `BentoML tests` job). CI runs `dvc pull`, so a pointer to data that was never pushed fails the build.
 - Always run `dvc push` together with `git push` whenever a `.dvc` file or `dvc.lock` changes.
 
 ---

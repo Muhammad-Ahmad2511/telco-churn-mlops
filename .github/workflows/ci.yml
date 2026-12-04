@@ -75,6 +75,49 @@ jobs:
           name: test-report
           path: test-reports/junit.xml
 
+  bentoml-tests:
+    # BentoML is not in requirements.txt, so the "Lint and test" job skips the two
+    # BentoML test files. This job installs the BentoML serving requirements and runs
+    # them: a real `bentoml serve` (API, validation, smoke test), the Bento
+    # build/export steps used by the Kubeflow pipeline, and the Bento built into a
+    # Docker image with `bentoml containerize`, started with `docker run` and smoke
+    # tested. A stand-in model is packaged, so no DagsHub credentials or DVC data
+    # are needed.
+    name: BentoML tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-bento.txt
+
+      - name: Install BentoML serving requirements
+        run: pip install -r requirements-bento.txt pytest==9.2.0
+
+      - name: Check BentoML is importable (otherwise the tests would be skipped, not run)
+        run: python -c "import bentoml; print('bentoml', bentoml.__version__)"
+
+      - name: Run BentoML tests (pytest)
+        run: |
+          pytest -v -rs tests/test_bentoml_service.py tests/test_bento_steps.py \
+            tests/test_bento_container.py --junitxml=test-reports/junit-bentoml.xml
+          # Fail if anything was skipped: a skip here means the tests did not really run.
+          if grep -q '<skipped' test-reports/junit-bentoml.xml; then
+            echo "::error::BentoML tests were skipped"
+            exit 1
+          fi
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-report-bentoml
+          path: test-reports/junit-bentoml.xml
+
   security-scan:
     name: Security scan
     runs-on: ubuntu-latest
@@ -103,7 +146,7 @@ jobs:
 
   docker:
     name: Docker build, scan and smoke test
-    needs: [lint-and-test, security-scan]
+    needs: [lint-and-test, bentoml-tests, security-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
