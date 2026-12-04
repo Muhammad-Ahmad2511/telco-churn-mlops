@@ -2,6 +2,9 @@
 data:
   raw_path: data/raw/telco_churn.csv
   processed_path: data/processed/telco_clean.parquet
+  # Training set exported from the Feast offline store (feature_store/export_training.py),
+  # used by `python -m src.models.tune --data-source feast`.
+  feast_training_path: data/processed/feast_training.parquet
   target: Churn
   # customerID is an ID. gender is a sensitive attribute (fairness discussion in REPORT.md).
   drop_columns: [customerID, gender]

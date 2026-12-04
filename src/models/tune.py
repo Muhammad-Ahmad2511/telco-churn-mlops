@@ -9,6 +9,7 @@ applies the quality gate.
 Run from the repo root (normally via `dvc repro`, stage `tune`):
     python -m src.models.tune
     python -m src.models.tune --enforce-gate   # exit code 1 if the gate fails
+    python -m src.models.tune --data-source feast   # features from the Feast offline store
 Then register the winner with:  python -m src.models.register
 """
 from __future__ import annotations
@@ -43,6 +44,7 @@ from sklearn.pipeline import Pipeline
 from src.features.preprocessing import (
     build_preprocessor,
     load_config,
+    load_feast_training,
     load_processed,
     split_train_val_test,
 )
@@ -144,6 +146,7 @@ def tune(
     model_cfg_path: str = "configs/model_params.yaml",
     pipeline_cfg_path: str = "configs/pipeline_config.yaml",
     report_dir: str = "reports",
+    data_source: str = "dvc",
 ) -> tuple[dict, dict[str, float], bool]:
     load_dotenv()
     data_cfg = load_config(pipeline_cfg_path)
@@ -153,7 +156,20 @@ def tune(
     rs = data_cfg["random_state"]
 
     # Raw data was validated by the DVC `validate` stage; preprocess wrote the Parquet file.
-    clean = load_processed(data_cfg)
+    # "feast": the same rows, with features read from the Feast offline store instead.
+    if data_source == "dvc":
+        clean, data_path = load_processed(data_cfg), data_cfg["processed_path"]
+    elif data_source == "feast":
+        clean, data_path = load_feast_training(data_cfg), data_cfg["feast_training_path"]
+        expected = set(load_processed(data_cfg).columns)
+        if set(clean.columns) != expected:
+            raise ValueError(
+                f"Feast training columns differ from the processed data: "
+                f"missing {sorted(expected - set(clean.columns))}, "
+                f"extra {sorted(set(clean.columns) - expected)}"
+            )
+    else:
+        raise ValueError(f"data_source must be 'dvc' or 'feast', got {data_source!r}")
     X_train, X_val, X_test, y_train, y_val, y_test = split_train_val_test(clean, data_cfg)
 
     commit, dirty = git_info()
@@ -161,7 +177,8 @@ def tune(
         "git_commit": commit,
         "git_dirty": str(dirty),
         "dvc_data_md5": dvc_md5(data_cfg["raw_path"]),
-        "data_path": data_cfg["processed_path"],
+        "data_path": data_path,
+        "data_source": data_source,
         **feature_lineage(),
     }
     mlflow.set_experiment(cfg["mlflow"]["experiment_name"])
@@ -255,7 +272,10 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     parser = argparse.ArgumentParser()
     parser.add_argument("--enforce-gate", action="store_true")
+    parser.add_argument("--data-source", choices=["dvc", "feast"], default="dvc",
+                        help="dvc: processed Parquet (default); feast: Feast offline-store export")
+    parser.add_argument("--report-dir", default="reports")
     args = parser.parse_args()
-    _, _, gate_passed = tune()
+    _, _, gate_passed = tune(report_dir=args.report_dir, data_source=args.data_source)
     if args.enforce_gate and not gate_passed:
         sys.exit(1)

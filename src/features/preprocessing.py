@@ -110,6 +110,21 @@ def load_processed(cfg: dict) -> pd.DataFrame:
     return drop_unused(pd.read_parquet(path), cfg)
 
 
+def load_feast_training(cfg: dict) -> pd.DataFrame:
+    """Read the training set exported from the Feast offline store (spec 12.1).
+
+    Feast never serves gender, so only the drop columns that are present are removed.
+    The remaining columns must match the processed data exactly (no extra, none missing).
+    """
+    path = Path(cfg["feast_training_path"])
+    if not path.exists():
+        raise FileNotFoundError(
+            f"{path} not found. Run `python -m feature_store.export_training` in .venv-feast."
+        )
+    df = pd.read_parquet(path)
+    return df.drop(columns=[c for c in cfg["drop_columns"] if c in df.columns])
+
+
 def main(cfg_path: str = "configs/pipeline_config.yaml") -> Path:
     """DVC stage `preprocess`: raw CSV -> typed Parquet (all columns kept)."""
     cfg = load_config(cfg_path)
