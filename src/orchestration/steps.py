@@ -196,12 +196,41 @@ def install_image_fallbacks(tune_module: Any) -> Callable[[], None]:
     return restore
 
 
-def run_tune(metrics_out: str | Path, run_id_out: str | Path) -> str:
-    """Run the project's tuning (without --enforce-gate) and export its report and run id."""
+def run_tune_family(model_type: str, results_out: str | Path) -> list[dict]:
+    """Step B in parallel: score one model family's candidates, write their validation results."""
     tune_module = importlib.import_module("src.models.tune")
     restore = install_image_fallbacks(tune_module)
     try:
-        tune_module.tune()
+        results = tune_module.tune_family(model_type)
+    finally:
+        restore()
+    _write_text(results_out, json.dumps(results, indent=2))
+    return results
+
+
+def load_candidate_results(paths: list[str | Path]) -> list[dict]:
+    """Merge the per-family result files written by the parallel tuning pods."""
+    merged: list[dict] = []
+    for path in paths:
+        results = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(results, list) or not results:
+            raise SystemExit(f"no candidate results in {path}")
+        merged.extend(results)
+    return merged
+
+
+def run_tune(metrics_out: str | Path, run_id_out: str | Path,
+             candidate_results: list[str | Path] | None = None) -> str:
+    """Run the project's tuning (without --enforce-gate) and export its report and run id.
+
+    With candidate_results (files from the parallel pods) only the selection, refit, test
+    scoring and gate run here; the candidates are not trained again.
+    """
+    tune_module = importlib.import_module("src.models.tune")
+    results = load_candidate_results(candidate_results) if candidate_results else None
+    restore = install_image_fallbacks(tune_module)
+    try:
+        tune_module.tune(candidate_results=results)
     finally:
         restore()
     report = json.loads((REPORT_DIR / "metrics.json").read_text(encoding="utf-8"))
@@ -369,9 +398,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check-splits", help="fail if the split differs from Step A's summary")
     p.add_argument("--summary", required=True)
 
+    p = sub.add_parser("tune-family", help="score one model family's candidates (parallel pod)")
+    p.add_argument("--model-type", required=True)
+    p.add_argument("--results-out", required=True)
+
     p = sub.add_parser("tune", help="run tuning and export metrics.json and the MLflow run id")
     p.add_argument("--metrics-out", required=True)
     p.add_argument("--run-id-out", required=True)
+    p.add_argument("--candidate-results", nargs="+", default=None,
+                   help="result files from tune-family pods (skip training the candidates)")
 
     p = sub.add_parser("evaluate", help="apply the quality thresholds, cross-check MLflow")
     p.add_argument("--metrics", required=True)
@@ -406,8 +441,12 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "check-splits":
         check_splits(args.summary)
         print("split matches Step A")
+    elif args.command == "tune-family":
+        results = run_tune_family(args.model_type, args.results_out)
+        print(f"{args.model_type}: {len(results)} candidates scored")
     elif args.command == "tune":
-        print("mlflow run id:", run_tune(args.metrics_out, args.run_id_out))
+        print("mlflow run id:",
+              run_tune(args.metrics_out, args.run_id_out, args.candidate_results))
     elif args.command == "evaluate":
         evaluate(args.metrics, args.run_id, args.out)
     elif args.command == "register":

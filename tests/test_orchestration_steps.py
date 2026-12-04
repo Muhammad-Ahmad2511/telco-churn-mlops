@@ -208,8 +208,9 @@ def test_run_tune_uses_the_fallbacks_exports_the_report_and_restores(workdir, mo
     monkeypatch.setenv("GIT_TREE_CLEAN", "true")
     seen = {}
 
-    def fake_tune():
+    def fake_tune(candidate_results=None):
         seen["git"] = fake_module.git_info()
+        seen["candidate_results"] = candidate_results
         (workdir / "reports").mkdir(exist_ok=True)
         (workdir / "reports" / "metrics.json").write_text(json.dumps({"mlflow_run_id": "run-42"}))
         return {}, {}, True
@@ -225,6 +226,73 @@ def test_run_tune_uses_the_fallbacks_exports_the_report_and_restores(workdir, mo
     assert fake_module.git_info is original
     assert (workdir / "o" / "run_id").read_text() == "run-42"
     assert json.loads((workdir / "o" / "metrics.json").read_text())["mlflow_run_id"] == "run-42"
+    assert seen["candidate_results"] is None  # single process: candidates trained in tune()
+
+
+def _result(model_type, f1, **params):
+    return {"model_type": model_type, "params": params,
+            "val_metrics": {"recall": 0.7, "f1": f1}}
+
+
+def test_run_tune_family_writes_the_family_results_and_restores(workdir, monkeypatch):
+    results = [_result("random_forest", 0.6, max_depth=8)]
+    seen = {}
+
+    def fake_family(model_type):
+        seen["family"] = model_type
+        return results
+
+    fake_module = SimpleNamespace(git_info=lambda: ("unknown", True), feature_lineage=dict,
+                                  tune_family=fake_family)
+    original = fake_module.git_info
+    monkeypatch.setattr(steps.importlib, "import_module", lambda name: fake_module)
+
+    out = workdir / "o" / "rf.json"
+    assert steps.run_tune_family("random_forest", out) == results
+    assert seen["family"] == "random_forest"
+    assert json.loads(out.read_text()) == results
+    assert fake_module.git_info is original
+
+
+def test_run_tune_with_pod_results_passes_them_merged(workdir, monkeypatch):
+    files = []
+    for name, f1 in (("logistic_regression", 0.62), ("random_forest", 0.63)):
+        path = workdir / f"{name}.json"
+        path.write_text(json.dumps([_result(name, f1)]))
+        files.append(path)
+    seen = {}
+
+    def fake_tune(candidate_results=None):
+        seen["candidate_results"] = candidate_results
+        (workdir / "reports").mkdir(exist_ok=True)
+        (workdir / "reports" / "metrics.json").write_text(json.dumps({"mlflow_run_id": "r"}))
+
+    fake_module = SimpleNamespace(git_info=lambda: ("x", False), feature_lineage=dict,
+                                  tune=fake_tune)
+    monkeypatch.setattr(steps.importlib, "import_module", lambda name: fake_module)
+    steps.run_tune(workdir / "m.json", workdir / "id", candidate_results=files)
+    assert [r["model_type"] for r in seen["candidate_results"]] == [
+        "logistic_regression", "random_forest"]
+
+
+@pytest.mark.parametrize("content", ["[]", "{}"])
+def test_empty_pod_results_are_rejected(workdir, content):
+    path = workdir / "empty.json"
+    path.write_text(content)
+    with pytest.raises(SystemExit, match="no candidate results"):
+        steps.load_candidate_results([path])
+
+
+def test_cli_accepts_the_parallel_tuning_commands():
+    parser = steps.build_parser()
+    args = parser.parse_args(["tune-family", "--model-type", "random_forest",
+                              "--results-out", "r.json"])
+    assert (args.model_type, args.results_out) == ("random_forest", "r.json")
+    args = parser.parse_args(["tune", "--metrics-out", "m", "--run-id-out", "i",
+                              "--candidate-results", "a", "b", "c"])
+    assert args.candidate_results == ["a", "b", "c"]
+    assert parser.parse_args(["tune", "--metrics-out", "m", "--run-id-out", "i"]
+                             ).candidate_results is None
 
 
 # ------------------------------------------------------------------- evaluate

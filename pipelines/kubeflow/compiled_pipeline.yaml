@@ -74,7 +74,7 @@ components:
                 componentInputArtifact: pipelinechannel--prepare-data-processed_data
             parameters:
               mlflow_run_id:
-                componentInputParameter: pipelinechannel--tune-model-mlflow_run_id
+                componentInputParameter: pipelinechannel--select-and-refit-mlflow_run_id
               package_rejected:
                 componentInputParameter: pipelinechannel--package_rejected
           taskInfo:
@@ -92,7 +92,7 @@ components:
           parameterType: STRING
         pipelinechannel--package_rejected:
           parameterType: BOOLEAN
-        pipelinechannel--tune-model-mlflow_run_id:
+        pipelinechannel--select-and-refit-mlflow_run_id:
           parameterType: STRING
   comp-condition-2:
     dag:
@@ -265,13 +265,25 @@ components:
           parameterType: STRING
         package_flag:
           parameterType: STRING
-  comp-tune-model:
-    executorLabel: exec-tune-model
+  comp-select-and-refit:
+    executorLabel: exec-select-and-refit
     inputDefinitions:
       artifacts:
+        hist_gradient_boosting:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+        logistic_regression:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
         processed_data:
           artifactType:
             schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        random_forest:
+          artifactType:
+            schemaTitle: system.Artifact
             schemaVersion: 0.0.1
         split_summary:
           artifactType:
@@ -286,6 +298,69 @@ components:
       parameters:
         mlflow_run_id:
           parameterType: STRING
+  comp-tune-model-family:
+    executorLabel: exec-tune-model-family
+    inputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        split_summary:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        model_type:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        results:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+  comp-tune-model-family-2:
+    executorLabel: exec-tune-model-family-2
+    inputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        split_summary:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        model_type:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        results:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+  comp-tune-model-family-3:
+    executorLabel: exec-tune-model-family-3
+    inputDefinitions:
+      artifacts:
+        processed_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+        split_summary:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+      parameters:
+        model_type:
+          parameterType: STRING
+    outputDefinitions:
+      artifacts:
+        results:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
 deploymentSpec:
   executors:
     exec-bento-build-context:
@@ -445,7 +520,7 @@ deploymentSpec:
           memoryLimit: 1.0
           resourceCpuLimit: '1'
           resourceMemoryLimit: 1G
-    exec-tune-model:
+    exec-select-and-refit:
       container:
         args:
         - '
@@ -458,12 +533,16 @@ deploymentSpec:
 
           python -m src.orchestration.steps check-splits --summary "$2"
 
-          python -m src.orchestration.steps tune --metrics-out "$3" --run-id-out "$4"
+          python -m src.orchestration.steps tune --metrics-out "$6" --run-id-out "$7"   --candidate-results
+          "$3" "$4" "$5"
 
           '
-        - tune
+        - select
         - '{{$.inputs.artifacts[''processed_data''].path}}'
         - '{{$.inputs.artifacts[''split_summary''].path}}'
+        - '{{$.inputs.artifacts[''logistic_regression''].path}}'
+        - '{{$.inputs.artifacts[''random_forest''].path}}'
+        - '{{$.inputs.artifacts[''hist_gradient_boosting''].path}}'
         - '{{$.outputs.artifacts[''metrics''].path}}'
         - '{{$.outputs.parameters[''mlflow_run_id''].output_file}}'
         command:
@@ -471,10 +550,103 @@ deploymentSpec:
         - -c
         image: telco-ml:kfp-local
         resources:
-          cpuLimit: 4.0
-          memoryLimit: 3.0
-          resourceCpuLimit: '4'
-          resourceMemoryLimit: 3G
+          cpuLimit: 2.0
+          memoryLimit: 2.0
+          resourceCpuLimit: '2'
+          resourceMemoryLimit: 2G
+    exec-tune-model-family:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          mkdir -p data/processed
+
+          cp "$1" data/processed/telco_clean.parquet
+
+          python -m src.orchestration.steps check-splits --summary "$2"
+
+          python -m src.orchestration.steps tune-family --model-type "$3" --results-out
+          "$4"
+
+          '
+        - tune-family
+        - '{{$.inputs.artifacts[''processed_data''].path}}'
+        - '{{$.inputs.artifacts[''split_summary''].path}}'
+        - '{{$.inputs.parameters[''model_type'']}}'
+        - '{{$.outputs.artifacts[''results''].path}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 1.0
+          memoryLimit: 1.0
+          resourceCpuLimit: '1'
+          resourceMemoryLimit: 1G
+    exec-tune-model-family-2:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          mkdir -p data/processed
+
+          cp "$1" data/processed/telco_clean.parquet
+
+          python -m src.orchestration.steps check-splits --summary "$2"
+
+          python -m src.orchestration.steps tune-family --model-type "$3" --results-out
+          "$4"
+
+          '
+        - tune-family
+        - '{{$.inputs.artifacts[''processed_data''].path}}'
+        - '{{$.inputs.artifacts[''split_summary''].path}}'
+        - '{{$.inputs.parameters[''model_type'']}}'
+        - '{{$.outputs.artifacts[''results''].path}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 2.0
+          memoryLimit: 2.0
+          resourceCpuLimit: '2'
+          resourceMemoryLimit: 2G
+    exec-tune-model-family-3:
+      container:
+        args:
+        - '
+
+          set -eu
+
+          mkdir -p data/processed
+
+          cp "$1" data/processed/telco_clean.parquet
+
+          python -m src.orchestration.steps check-splits --summary "$2"
+
+          python -m src.orchestration.steps tune-family --model-type "$3" --results-out
+          "$4"
+
+          '
+        - tune-family
+        - '{{$.inputs.artifacts[''processed_data''].path}}'
+        - '{{$.inputs.artifacts[''split_summary''].path}}'
+        - '{{$.inputs.parameters[''model_type'']}}'
+        - '{{$.outputs.artifacts[''results''].path}}'
+        command:
+        - sh
+        - -c
+        image: telco-ml:kfp-local
+        resources:
+          cpuLimit: 2.0
+          memoryLimit: 1.536
+          resourceCpuLimit: '2'
+          resourceMemoryLimit: 1536M
 pipelineInfo:
   description: Prepare and split data, tune, gate, register, package and optionally
     build
@@ -488,7 +660,7 @@ root:
         dependentTasks:
         - evaluate-gate
         - prepare-data
-        - tune-model
+        - select-and-refit
         inputs:
           artifacts:
             pipelinechannel--prepare-data-processed_data:
@@ -504,10 +676,10 @@ root:
                 producerTask: evaluate-gate
             pipelinechannel--package_rejected:
               componentInputParameter: package_rejected
-            pipelinechannel--tune-model-mlflow_run_id:
+            pipelinechannel--select-and-refit-mlflow_run_id:
               taskOutputParameter:
                 outputParameterKey: mlflow_run_id
-                producerTask: tune-model
+                producerTask: select-and-refit
         taskInfo:
           name: quality-gate-passed
         triggerPolicy:
@@ -518,18 +690,18 @@ root:
         componentRef:
           name: comp-evaluate-gate
         dependentTasks:
-        - tune-model
+        - select-and-refit
         inputs:
           artifacts:
             metrics:
               taskOutputArtifact:
                 outputArtifactKey: metrics
-                producerTask: tune-model
+                producerTask: select-and-refit
           parameters:
             mlflow_run_id:
               taskOutputParameter:
                 outputParameterKey: mlflow_run_id
-                producerTask: tune-model
+                producerTask: select-and-refit
         taskInfo:
           name: evaluate-gate
       prepare-data:
@@ -542,10 +714,43 @@ root:
               componentInputParameter: expected_data_md5
         taskInfo:
           name: prepare-data
-      tune-model:
+      select-and-refit:
         cachingOptions: {}
         componentRef:
-          name: comp-tune-model
+          name: comp-select-and-refit
+        dependentTasks:
+        - prepare-data
+        - tune-model-family
+        - tune-model-family-2
+        - tune-model-family-3
+        inputs:
+          artifacts:
+            hist_gradient_boosting:
+              taskOutputArtifact:
+                outputArtifactKey: results
+                producerTask: tune-model-family-3
+            logistic_regression:
+              taskOutputArtifact:
+                outputArtifactKey: results
+                producerTask: tune-model-family
+            processed_data:
+              taskOutputArtifact:
+                outputArtifactKey: processed_data
+                producerTask: prepare-data
+            random_forest:
+              taskOutputArtifact:
+                outputArtifactKey: results
+                producerTask: tune-model-family-2
+            split_summary:
+              taskOutputArtifact:
+                outputArtifactKey: split_summary
+                producerTask: prepare-data
+        taskInfo:
+          name: select-and-refit
+      tune-model-family:
+        cachingOptions: {}
+        componentRef:
+          name: comp-tune-model-family
         dependentTasks:
         - prepare-data
         inputs:
@@ -558,8 +763,56 @@ root:
               taskOutputArtifact:
                 outputArtifactKey: split_summary
                 producerTask: prepare-data
+          parameters:
+            model_type:
+              runtimeValue:
+                constant: logistic_regression
         taskInfo:
-          name: tune-model
+          name: tune-logistic-regression
+      tune-model-family-2:
+        cachingOptions: {}
+        componentRef:
+          name: comp-tune-model-family-2
+        dependentTasks:
+        - prepare-data
+        inputs:
+          artifacts:
+            processed_data:
+              taskOutputArtifact:
+                outputArtifactKey: processed_data
+                producerTask: prepare-data
+            split_summary:
+              taskOutputArtifact:
+                outputArtifactKey: split_summary
+                producerTask: prepare-data
+          parameters:
+            model_type:
+              runtimeValue:
+                constant: random_forest
+        taskInfo:
+          name: tune-random-forest
+      tune-model-family-3:
+        cachingOptions: {}
+        componentRef:
+          name: comp-tune-model-family-3
+        dependentTasks:
+        - prepare-data
+        inputs:
+          artifacts:
+            processed_data:
+              taskOutputArtifact:
+                outputArtifactKey: processed_data
+                producerTask: prepare-data
+            split_summary:
+              taskOutputArtifact:
+                outputArtifactKey: split_summary
+                producerTask: prepare-data
+          parameters:
+            model_type:
+              runtimeValue:
+                constant: hist_gradient_boosting
+        taskInfo:
+          name: tune-hist-gradient-boosting
   inputDefinitions:
     parameters:
       build_image:
@@ -641,7 +894,52 @@ platforms:
             secretNameParameter:
               runtimeValue:
                 constant: dagshub-credentials
-        exec-tune-model:
+        exec-select-and-refit:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials
+        exec-tune-model-family:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials
+        exec-tune-model-family-2:
+          imagePullPolicy: IfNotPresent
+          secretAsEnv:
+          - keyToEnv:
+            - envVar: MLFLOW_TRACKING_URI
+              secretKey: MLFLOW_TRACKING_URI
+            - envVar: MLFLOW_TRACKING_USERNAME
+              secretKey: MLFLOW_TRACKING_USERNAME
+            - envVar: MLFLOW_TRACKING_PASSWORD
+              secretKey: MLFLOW_TRACKING_PASSWORD
+            optional: false
+            secretName: dagshub-credentials
+            secretNameParameter:
+              runtimeValue:
+                constant: dagshub-credentials
+        exec-tune-model-family-3:
           imagePullPolicy: IfNotPresent
           secretAsEnv:
           - keyToEnv:
