@@ -20,6 +20,11 @@ data/raw/**
 configs/**
 !configs/model_params.yaml
 !configs/pipeline_config.yaml
+# APP_ENV profiles, read by src/serving/settings.py (model alias for packaging).
+!configs/env/
+configs/env/**
+!configs/env/development.yaml
+!configs/env/production.yaml
 
 !src/
 src/**
@@ -57,6 +62,7 @@ src/serving/**
 !src/serving/bentoml_service.py
 !src/serving/model_loader.py
 !src/serving/schema.py
+!src/serving/settings.py
 
 !bentofile.yaml
 
