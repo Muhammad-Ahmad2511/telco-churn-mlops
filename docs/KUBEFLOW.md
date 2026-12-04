@@ -10,6 +10,16 @@
 > An earlier run on the same day failed at `evaluate_gate` (fixed in PR #24), and Airflow
 > correctly marked `trigger_kubeflow` failed. The Kaniko image build has never been run.
 
+> **Step B across pods (2026-12-04):** KFP run `e067b4aa-7aed-41f6-b1ff-466f7be679c4`
+> (submitted with `submit_pipeline.py`, image built from commit `5406552`) finished `SUCCEEDED`
+> in 8 min 44 s. The three tuning pods `tune-logistic-regression`, `tune-random-forest` and
+> `tune-hist-gradient-boosting` all started at 12:04:44 UTC and ended between 12:06:56 and
+> 12:07:06, so they ran in parallel; they logged 11 candidate runs (`tuning_mode=parallel_pods`).
+> `select_and_refit` (MLflow run `0b3fcd55732c4eaf8290e69102281489`) chose the same model as the
+> single-process tuning (Random Forest 300/16/5; test recall 0.7727, F1 0.6289, ROC AUC 0.8394),
+> the gate passed, version 6 was registered as `@candidate`, `compare` rejected it (no F1 gain)
+> and packaging was skipped by its condition. `@production` stayed on version 2.
+
 ## Roles of the two tools
 
 | | Apache Airflow | Kubeflow Pipelines (KFP) |
@@ -102,7 +112,10 @@ malformed values instead of defaulting to localhost.
 ## The pipeline
 
 ```
-prepare_data -> tune_model -> evaluate_gate --[gate passed]--> register_candidate
+                  ┌─ tune_model_family (logistic_regression) ─┐
+prepare_data ─────┼─ tune_model_family (random_forest) ───────┼─> select_and_refit -> evaluate_gate
+                  └─ tune_model_family (hist_gradient_boosting) ┘
+   --[gate passed]--> register_candidate
    --[candidate not rejected, or package_rejected]--> package_candidate
    --[build_image]--> bento_build_context -> build_image_with_kaniko
 ```
@@ -113,7 +126,8 @@ Runtime parameters: `expected_data_md5` (required), `package_rejected` (default 
 | Step in the specification | Component | What it does | Outputs |
 |---|---|---|---|
 | A: feature engineering and split | `prepare_data` | `dvc pull`, data identity check, `src.data.validation`, `src.features.preprocessing`, then the project's own `split_train_val_test` | `processed_data`, `splits` (produced as one Parquet file with a `split` column; not consumed downstream), `split_summary` (row counts, positive rate, hashes) |
-| B: training and tuning | `tune_model` | Receives `processed_data` and `split_summary`, recomputes the split and fails if it differs from Step A, then runs `tune` (no `--enforce-gate`) with MLflow logging | `metrics` (metrics.json), `mlflow_run_id` |
+| B: training and tuning across pods | `tune_model_family` ×3 (display names `tune-logistic-regression`, `tune-random-forest`, `tune-hist-gradient-boosting`) | One pod per model family, all three in parallel (each depends only on `prepare_data`). Each recomputes the split and fails if it differs from Step A, then scores its family's candidates on validation (`steps tune-family`); every candidate is an MLflow run tagged `tuning_mode=parallel_pods`. Limits: LR 1G/1 CPU, RF 2G/2, HGB 1.5G/2 | `results` (validation metrics per candidate, JSON) |
+| B: selection and refit | `select_and_refit` | Merges the three `results` files, checks that every configured candidate has exactly one result, puts them back in config order, picks the winner (best validation F1 with recall ≥ 0.60), refits it on train + validation and scores it once on test (`steps tune --candidate-results`, no `--enforce-gate`) | `metrics` (metrics.json), `mlflow_run_id` |
 | C: evaluation against thresholds | `evaluate_gate` | `check_thresholds` on the test metrics; cross-checks the run's `quality_gate` tag and every metric in MLflow | `gate_passed` |
 | D: registration | `register_candidate` | refuses runs that did not pass the gate or were not trained from a clean commit, registers `@candidate`, runs the read-only `promote compare` | `comparison`, `candidate_version`, `compare_decision`, `package_flag` |
 | D: packaging | `package_candidate` | `bentoml_package --alias candidate`, `bentoml build`, `bentoml export` | `bento` (.bento file), `bento_tag` |
@@ -121,7 +135,7 @@ Runtime parameters: `expected_data_md5` (required), `package_rejected` (default 
 
 In the compiled graph, outputs are declared as KFP artifacts or parameters, and pipeline channels
 pass consumed outputs between tasks. The `splits` artifact is produced by `prepare_data` but is not
-passed downstream; `tune_model` receives `processed_data` and `split_summary`. In the verified
+passed downstream; the tuning pods and `select_and_refit` receive `processed_data` and `split_summary`. In the verified
 run the artifacts were written to the KFP artifact store (SeaweedFS), for example `comparison`
 under `minio://mlpipeline/v2/artifacts/telco-churn-training/<run id>/register-candidate/`.
 
